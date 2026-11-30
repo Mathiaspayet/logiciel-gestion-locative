@@ -140,7 +140,7 @@ class BailForm(forms.ModelForm):
         model = Bail
         fields = [
             'local', 'date_debut', 'date_fin', 'type_charges', 'frequence_paiement',
-            'depot_garantie', 'actif', 'soumis_tva', 'taux_tva',
+            'depot_garantie', 'actif', 'soumis_tva', 'taux_tva', 'quittance_auto',
         ]
         widgets = {
             'date_debut': forms.DateInput(attrs={'type': 'date'}),
@@ -477,3 +477,46 @@ class ReglagesSauvegardeForm(forms.ModelForm):
             'sauvegarde_active': forms.CheckboxInput(attrs={'class': 'w-4 h-4'}),
         }
 
+
+
+@_apply_css
+class ReglagesEmailForm(forms.ModelForm):
+    """Envoi d'e-mails depuis Gmail : adresse, mot de passe d'application (chiffré), quittances, rappels."""
+    mot_de_passe = forms.CharField(
+        required=False, label="Mot de passe d'application",
+        widget=forms.PasswordInput(render_value=False, attrs={'autocomplete': 'new-password'}),
+        help_text="16 lettres données par Google. Laisser vide pour garder celui enregistré.",
+    )
+
+    class Meta:
+        model = Reglages
+        fields = ['email_adresse', 'email_nom_expediteur', 'email_serveur', 'email_port', 'envois_heure',
+                  'quittances_jour', 'quittances_copie', 'quittances_archiver', 'quittances_message',
+                  'rappels_actifs', 'rappels_jour']
+        widgets = {
+            'envois_heure': forms.TimeInput(attrs={'type': 'time'}, format='%H:%M'),
+            'quittances_message': forms.Textarea(attrs={'rows': 7}),
+            'quittances_copie': forms.CheckboxInput(attrs={'class': 'w-4 h-4'}),
+            'quittances_archiver': forms.CheckboxInput(attrs={'class': 'w-4 h-4'}),
+            'rappels_actifs': forms.CheckboxInput(attrs={'class': 'w-4 h-4'}),
+        }
+
+    def clean_mot_de_passe(self):
+        # Google affiche le mot de passe par groupes de 4 lettres : on retire les espaces.
+        return ''.join((self.cleaned_data.get('mot_de_passe') or '').split())
+
+    def clean(self):
+        donnees = super().clean()
+        if donnees.get('email_adresse') and not donnees.get('mot_de_passe') and not self.instance.email_mot_de_passe:
+            self.add_error('mot_de_passe', "Indiquez le mot de passe d'application Google.")
+        return donnees
+
+    def save(self, commit=True):
+        from core import envois
+
+        reglages = super().save(commit=False)
+        if self.cleaned_data.get('mot_de_passe'):
+            reglages.email_mot_de_passe = envois.chiffrer(self.cleaned_data['mot_de_passe'])
+        if commit:
+            reglages.save()
+        return reglages

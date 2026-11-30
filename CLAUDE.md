@@ -45,6 +45,9 @@ charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
   (`core/planificateur.py`, processus lancé par `docker-entrypoint.sh`), réglées
   depuis la page Réglages (modèle `Reglages`), plutôt que dans le Planificateur
   de tâches du NAS.
+- E-mails (`core/envois.py`) : envoyés depuis le Gmail réglé dans Réglages ; le
+  mot de passe d'application est chiffré avec la clé secrète, jamais en clair ni
+  dans le `.env`. Tout envoi passe par `envois.envoyer()` (journal EnvoiEmail).
 - Sauvegardes (`core/sauvegardes.py`) : dossier `/sauvegardes` réservé à
   l'application, qui n'y supprime que ses propres fichiers
   `gestion_locative_*.tar.gz`.

@@ -53,6 +53,10 @@
                     <p class="text-sm font-medium text-gray-900">{{ bail.depot_garantie|euro }}</p>
                 </div>
                 <div>
+                    <span class="text-xs text-gray-500">Quittance automatique</span>
+                    <p class="text-sm font-medium text-gray-900">{% if bail.quittance_auto %}Oui, par e-mail (jour réglé dans Réglages){% else %}Non{% endif %}</p>
+                </div>
+                <div>
                     <span class="text-xs text-gray-500">TVA</span>
                     <p class="text-sm font-medium text-gray-900">
                         {% if bail.soumis_tva %}Oui ({{ bail.taux_tva }}%){% else %}Non{% endif %}

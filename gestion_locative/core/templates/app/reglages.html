@@ -36,6 +36,113 @@
         <p class="text-xs text-gray-400 mt-3">Sans utilisation pendant 90 jours, une connexion expire d'elle-même.</p>
     </div>
 
+    <!-- E-mails -->
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
+            <h2 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">E-mails</h2>
+            {% if email_configure %}
+            <form method="post">{% csrf_token %}
+                <button type="submit" name="tester_email" value="1"
+                        class="px-3 py-1.5 text-sm text-white bg-blue-600 rounded-lg hover:bg-blue-700">Envoyer un e-mail de test</button>
+            </form>
+            {% endif %}
+        </div>
+        <p class="text-sm text-gray-600 mb-3">
+            L'application envoie depuis votre Gmail les <strong>quittances automatiques</strong> (case « Quittance automatique »
+            de chaque bail) et, chaque semaine, un <strong>récapitulatif des points à traiter</strong> (seulement s'il y en a).
+        </p>
+        {% if cle_secrete_publique %}
+        <p class="mb-3 px-3 py-2 rounded-lg bg-yellow-50 border border-yellow-200 text-sm text-yellow-800">
+            La clé secrète de l'application n'est pas réglée (DJANGO_SECRET_KEY dans le .env) : le mot de passe d'envoi
+            serait enregistré sans réelle protection. Réglez-la avant de saisir le mot de passe.
+        </p>
+        {% endif %}
+        {% if email_configure %}
+        <p class="text-sm text-green-700 mb-3">Envoi réglé depuis {{ reglages.email_adresse }}. Le mot de passe est enregistré chiffré.</p>
+        {% else %}
+        <details class="mb-4 text-sm text-gray-700">
+            <summary class="cursor-pointer text-blue-600">Comment obtenir le mot de passe d'application Google ?</summary>
+            <ol class="list-decimal ml-5 mt-2 space-y-1">
+                <li>La validation en deux étapes doit être active sur votre compte Google.</li>
+                <li>Ouvrez <span class="font-mono">myaccount.google.com/apppasswords</span>, connectez-vous.</li>
+                <li>Nom de l'application : « Gestion locative », puis <strong>Créer</strong>.</li>
+                <li>Copiez les 16 lettres affichées dans le champ « Mot de passe d'application » ci-dessous.</li>
+            </ol>
+            <p class="mt-2 text-gray-500">Ce mot de passe ne sert qu'à envoyer des e-mails ; vous pouvez le révoquer à tout moment sur la même page Google.</p>
+        </details>
+        {% endif %}
+
+        <form method="post" class="space-y-4 mb-4">{% csrf_token %}
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {% for champ in form_email %}
+                {% if champ.name in "email_adresse email_nom_expediteur mot_de_passe envois_heure quittances_jour rappels_jour" %}
+                <div>
+                    <label for="{{ champ.id_for_label }}" class="block text-xs text-gray-500 mb-1">{{ champ.label }}</label>
+                    {{ champ }}
+                    {% if champ.help_text %}<p class="text-xs text-gray-400 mt-1">{{ champ.help_text }}</p>{% endif %}
+                    {% for erreur in champ.errors %}<p class="text-xs text-red-600 mt-1">{{ erreur }}</p>{% endfor %}
+                </div>
+                {% endif %}
+                {% endfor %}
+            </div>
+            <div class="flex flex-wrap gap-x-6 gap-y-2 text-sm text-gray-700">
+                <label class="flex items-center gap-2">{{ form_email.quittances_copie }} {{ form_email.quittances_copie.label }}</label>
+                <label class="flex items-center gap-2">{{ form_email.quittances_archiver }} {{ form_email.quittances_archiver.label }}</label>
+                <label class="flex items-center gap-2">{{ form_email.rappels_actifs }} {{ form_email.rappels_actifs.label }}</label>
+            </div>
+            <div>
+                <label for="{{ form_email.quittances_message.id_for_label }}" class="block text-xs text-gray-500 mb-1">{{ form_email.quittances_message.label }}</label>
+                {{ form_email.quittances_message }}
+                <p class="text-xs text-gray-400 mt-1">Remplacés à l'envoi : {prenoms}, {periode}, {logement}, {montant}, {signature}.</p>
+            </div>
+            <details class="text-sm text-gray-600">
+                <summary class="cursor-pointer">Serveur d'envoi (pour Gmail, ne rien changer)</summary>
+                <div class="grid grid-cols-2 gap-4 mt-2">
+                    <div>{{ form_email.email_serveur }}</div>
+                    <div>{{ form_email.email_port }}</div>
+                </div>
+            </details>
+            <div class="flex flex-wrap gap-3">
+                <button type="submit" name="enregistrer_email" value="1"
+                        class="px-3 py-2 text-sm text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Enregistrer</button>
+                {% if reglages.email_mot_de_passe %}
+                <button type="submit" name="oublier_mot_de_passe" value="1" formnovalidate
+                        onclick="return confirm('Effacer le mot de passe d\'envoi ? Plus aucun e-mail ne partira.');"
+                        class="px-3 py-2 text-sm text-red-600 hover:text-red-800">Effacer le mot de passe</button>
+                {% endif %}
+            </div>
+        </form>
+
+        <h3 class="text-sm font-medium text-gray-900 mb-2">Quittances automatiques</h3>
+        {% if quittances_auto %}
+        <div class="divide-y divide-gray-100 border border-gray-200 rounded-lg mb-4">
+            {% for q in quittances_auto %}
+            <div class="px-3 py-2 flex flex-wrap justify-between gap-2 text-sm">
+                <a href="{% url 'app_bail_detail' pk=q.bail.pk %}" class="text-blue-600 hover:text-blue-800">{{ q.bail.local.immeuble.nom }} — porte {{ q.bail.local.numero_porte }}</a>
+                <span class="text-gray-500">{% if q.prochain %}prochain envoi le {{ q.prochain|date:"d/m/Y à H:i" }}{% else %}aucun envoi prévu{% endif %}</span>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-sm text-gray-500 mb-4">Aucun bail : cochez « Quittance automatique par e-mail » dans la fiche d'un bail (bouton Modifier), ou demandez-le à Claude.</p>
+        {% endif %}
+
+        {% if envois %}
+        <h3 class="text-sm font-medium text-gray-900 mb-2">Derniers envois</h3>
+        <div class="divide-y divide-gray-100 border border-gray-200 rounded-lg max-h-72 overflow-y-auto">
+            {% for e in envois %}
+            <div class="px-3 py-2 text-sm">
+                <p class="{% if e.reussi %}text-gray-900{% else %}text-red-700{% endif %}">
+                    {% if e.reussi %}✓{% else %}✗{% endif %} {{ e.sujet }}
+                </p>
+                <p class="text-xs text-gray-500">{{ e.cree_le|date:"d/m/Y H:i" }} · {{ e.destinataires|default:"aucun destinataire" }}{% if e.automatique %} · automatique{% endif %}</p>
+                {% if e.erreur %}<p class="text-xs text-red-600">{{ e.erreur }}</p>{% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </div>
+
     <!-- Sauvegardes -->
     <div class="bg-white rounded-xl border border-gray-200 p-5">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-2">

@@ -27,8 +27,8 @@ from django.utils import timezone
 from . import archives, documents, pieces
 from .calculators import BailCalculator
 from .models import (
-    Bail, ChargeFiscale, CleRepartition, Depense, EcheanceCredit, Fournisseur, Immeuble, PieceRecue,
-    Regularisation,
+    Bail, ChargeFiscale, CleRepartition, Depense, EcheanceCredit, EnvoiEmail, Fournisseur, Immeuble,
+    PieceRecue, Regularisation, Reglages,
 )
 from .patrimoine_calculators import (
     FiscaliteCalculator, PatrimoineCalculator, RatiosCalculator, RentabiliteCalculator,
@@ -338,6 +338,8 @@ def lire_bail(utilisateur, bail_id):
             {"date": a.date, "libelle": a.libelle, "montant": a.montant} for a in bail.ajustements.all()
         ],
         "alertes": BailCalculator.alertes_tarifications(bail, aujourd_hui),
+        "quittance_automatique": bail.quittance_auto,
+        "derniers_envois": [_envoi_resume(e) for e in bail.envois.all()[:5]],
     }
 
 
@@ -384,7 +386,8 @@ def lire_finances(utilisateur, immeuble_id, annee=None):
     "lister_alertes", "Ce qui demande une action",
     "Liste les points à traiter : jours sans tarification, révisions de loyer possibles (tarification "
     "en vigueur depuis plus d'un an avec un indice), locataires sans e-mail, régularisations non "
-    "payées, biens sans dossier d'archives, sauvegardes qui ne se font plus, factures reçues à traiter.",
+    "payées, régularisation annuelle des charges à faire, fin de bail proche, biens sans dossier "
+    "d'archives, sauvegardes qui ne se font plus, factures reçues à traiter, e-mails non envoyés.",
     lecture_seule=True,
 )
 def lister_alertes(utilisateur):
@@ -413,7 +416,21 @@ def lister_alertes(utilisateur):
                     f"(indice {indice}) : révision possible."
                 )})
         if not any(o.email for o in bail.occupants.all() if o.role == 'LOCATAIRE'):
-            alertes.append({**reference, "type": "contact", "message": "Aucun e-mail de locataire enregistré."})
+            message = "Aucun e-mail de locataire enregistré."
+            if bail.quittance_auto:
+                message += " La quittance automatique ne peut pas partir."
+            alertes.append({**reference, "type": "contact", "message": message})
+        if bail.date_fin and aujourd_hui <= bail.date_fin <= aujourd_hui + datetime.timedelta(days=60):
+            alertes.append({**reference, "type": "fin_de_bail", "message": (
+                f"Fin du bail le {bail.date_fin:%d/%m/%Y} : état des lieux de sortie, puis dépôt de "
+                f"garantie ({bail.depot_garantie} €) à rendre sous un ou deux mois.")})
+        annee = aujourd_hui.year - 1
+        if (bail.type_charges == 'PROVISION' and bail.date_debut <= datetime.date(annee, 12, 31)
+                and Depense.objects.filter(immeuble=bail.local.immeuble, date__year=annee,
+                                           cle_repartition__isnull=False).exists()
+                and not bail.regularisations.filter(date_fin__gte=datetime.date(annee, 12, 31)).exists()):
+            alertes.append({**reference, "type": "regularisation_annuelle", "message": (
+                f"Régularisation des charges {annee} à faire (ou à enregistrer si elle est déjà faite).")})
 
     for regul in Regularisation.objects.select_related('bail__local__immeuble').filter(payee=False):
         alertes.append({
@@ -422,6 +439,20 @@ def lister_alertes(utilisateur):
             "message": (f"Régularisation du {regul.date_debut.strftime('%d/%m/%Y')} au "
                         f"{regul.date_fin.strftime('%d/%m/%Y')} non marquée payée (solde {regul.solde} €)."),
         })
+    reglages = Reglages.charger()
+    from . import envois
+    if not envois.configure(reglages) and Bail.objects.filter(quittance_auto=True, actif=True).exists():
+        alertes.append({"type": "email", "message": (
+            "Des quittances automatiques sont cochées mais l'envoi d'e-mails n'est pas réglé (page Réglages).")})
+    depuis = timezone.now() - datetime.timedelta(days=7)
+    for envoi in EnvoiEmail.objects.select_related('bail__local__immeuble').filter(reussi=False, cree_le__gte=depuis):
+        rattrape = envoi.bail_id and EnvoiEmail.objects.filter(
+            type_envoi=envoi.type_envoi, bail=envoi.bail, periode=envoi.periode, reussi=True,
+            cree_le__gt=envoi.cree_le).exists()
+        if not rattrape:
+            alertes.append({"type": "email", "message": (
+                f"E-mail non envoyé le {timezone.localtime(envoi.cree_le):%d/%m/%Y %H:%M} "
+                f"(« {envoi.sujet} ») : {envoi.erreur}")})
     en_attente = PieceRecue.objects.filter(statut='A_TRAITER').count()
     if en_attente:
         alertes.append({"type": "factures", "message": (
@@ -1059,4 +1090,98 @@ def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichie
             "lien": _url(reverse('app_archives_fichier') + '?' + urlencode({'chemin': piece.chemin_archive})),
         } if piece.chemin_archive else None,
         "reste_a_traiter": PieceRecue.objects.filter(statut='A_TRAITER').count(),
+    }
+
+
+
+# --------------------------------------------------------------------------- e-mails
+
+def _envoi_resume(envoi):
+    return {
+        "id": envoi.pk, "le": timezone.localtime(envoi.cree_le).strftime('%Y-%m-%d %H:%M'),
+        "type": envoi.get_type_envoi_display(), "sujet": envoi.sujet, "destinataires": envoi.destinataires,
+        "envoye": envoi.reussi, "erreur": envoi.erreur or None, "automatique": envoi.automatique,
+        "bail_id": envoi.bail_id, "archive": envoi.chemin_archive or None,
+    }
+
+
+@outil(
+    "envoyer_quittance", "Envoyer une quittance par e-mail au locataire",
+    "Envoie tout de suite, depuis l'adresse Gmail réglée dans l'application, la quittance d'une période "
+    "au(x) locataire(s) du bail (e-mails enregistrés), avec copie cachée à la personne si c'est réglé, "
+    "puis l'archive dans le dossier du bien. « mois » : AAAA-MM du début de la période (pour un bail "
+    "trimestriel, le premier mois du trimestre). Le locataire reçoit l'e-mail : n'envoyer qu'après "
+    "accord explicite de la personne sur le bail et la période.",
+    {"bail_id": ENTIER, "mois": {"type": "string", "description": "Mois AAAA-MM."}},
+    requis=("bail_id", "mois"),
+)
+def envoyer_quittance(utilisateur, bail_id, mois):
+    from . import envois
+
+    bail = _bail(bail_id)
+    try:
+        periode = datetime.datetime.strptime(mois, '%Y-%m').date()
+    except ValueError:
+        raise ErreurOutil(f"mois invalide {mois!r} (format AAAA-MM).")
+    reglages = Reglages.charger()
+    if not envois.configure(reglages):
+        raise ErreurOutil("L'envoi d'e-mails n'est pas réglé : page Réglages de l'application, section E-mails.")
+    envoi = envois.envoyer_quittance(bail, periode, reglages)
+    if not envoi.reussi:
+        raise ErreurOutil(f"Quittance non envoyée : {envoi.erreur}")
+    return {"envoi": _envoi_resume(envoi)}
+
+
+@outil(
+    "regler_quittance_automatique", "Activer ou arrêter la quittance automatique d'un bail",
+    "Coche (actif=true) ou décoche la case « Quittance automatique » du bail : la quittance de chaque "
+    "période part alors seule par e-mail au(x) locataire(s), le jour du mois choisi dans Réglages. "
+    "Uniquement à la demande explicite de la personne.",
+    {"bail_id": ENTIER, "actif": BOOLEEN}, requis=("bail_id", "actif"),
+)
+def regler_quittance_automatique(utilisateur, bail_id, actif):
+    from . import envois
+
+    bail = _bail(bail_id)
+    bail.quittance_auto = actif
+    bail.save(update_fields=['quittance_auto'])
+    reglages = Reglages.charger()
+    prochaine = envois.prochaine_quittance(bail, reglages) if actif else None
+    remarques = []
+    if actif and not envois.configure(reglages):
+        remarques.append("L'envoi d'e-mails n'est pas encore réglé (page Réglages) : rien ne partira avant.")
+    if actif and not envois._email_locataires(bail):
+        remarques.append("Aucun e-mail de locataire n'est enregistré pour ce bail.")
+    return {
+        "bail_id": bail.pk, "quittance_automatique": bail.quittance_auto,
+        "prochain_envoi": timezone.localtime(prochaine).strftime('%Y-%m-%d %H:%M') if prochaine else None,
+        "remarques": remarques,
+    }
+
+
+@outil(
+    "lister_envois", "E-mails envoyés par l'application",
+    "Journal des derniers e-mails (quittances, rappels, tests), réussis ou non, et réglages d'envoi : "
+    "adresse, jour des quittances, baux en quittance automatique avec leur prochain envoi.",
+    {"limite": ENTIER}, lecture_seule=True,
+)
+def lister_envois(utilisateur, limite=20):
+    from . import envois
+
+    reglages = Reglages.charger()
+    auto = Bail.objects.filter(quittance_auto=True, actif=True).select_related('local__immeuble')
+    return {
+        "envoi_regle": envois.configure(reglages),
+        "adresse": reglages.email_adresse or None,
+        "quittances": {"jour_du_mois": reglages.quittances_jour,
+                       "heure": reglages.envois_heure.strftime('%H:%M'),
+                       "copie_cachee": reglages.quittances_copie, "archivees": reglages.quittances_archiver},
+        "rappels": {"actifs": reglages.rappels_actifs, "jour": reglages.get_rappels_jour_display()},
+        "baux_en_quittance_automatique": [
+            {"bail_id": b.pk, "immeuble": b.local.immeuble.nom, "porte": b.local.numero_porte,
+             "prochain_envoi": (lambda d: timezone.localtime(d).strftime('%Y-%m-%d %H:%M') if d else None)(
+                 envois.prochaine_quittance(b, reglages))}
+            for b in auto
+        ],
+        "envois": [_envoi_resume(e) for e in EnvoiEmail.objects.all()[:max(1, min(limite, 100))]],
     }
