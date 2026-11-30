@@ -1,5 +1,22 @@
 # Changelog - Gestion Locative
 
+## [2026-11-30] - Factures photographiées, classées par Claude
+
+- **Page Factures** (téléphone) : prendre une photo ou choisir des PDF ; les
+  envois en double sont repérés. Compteur des factures en attente dans le menu.
+- **Outils du connecteur** : `lister_pieces_a_traiter`, `lire_piece` (Claude
+  voit l'image ; pour un PDF, le texte et les pages), `classer_facture`
+  (dépense à répartir et/ou charge déductible, justificatif, copie dans le
+  dossier d'archives du bien), `ignorer_piece`, `memoriser_fournisseur`.
+- **Mémoire des fournisseurs** (modèle `Fournisseur`) : bien, n° de contrat,
+  clé de répartition ou type de charge habituels, notes.
+- **Justificatif sur les dépenses** (visible dans la fiche de l'immeuble) ;
+  un fichier partagé par plusieurs fiches n'est effacé que s'il ne sert plus.
+- Garde-fous : doublon refusé sans confirmation, charge à répartir sans clé
+  refusée, rien d'enregistré si l'archivage échoue.
+- Dépendances : `pillow` (épinglée) et `pypdfium2` (lecture des PDF).
+- 7 tests (110 au total).
+
 ## [2026-11-30] - Sauvegardes automatiques faites par l'application
 
 - **Planificateur intégré** (`core/planificateur.py`, lancé au démarrage du

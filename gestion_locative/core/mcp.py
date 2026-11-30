@@ -39,6 +39,10 @@ INSTRUCTIONS = (
     "Archives du NAS : explorer_archives parcourt les dossiers (lecture seule). L'écriture n'est permise que "
     "dans le dossier d'archives choisi pour chaque bien (definir_dossier_archives), sans jamais modifier ni "
     "supprimer un fichier existant : choisir ce dossier AVEC la personne, ne jamais le deviner. "
+    "Factures : la personne les photographie dans la page Factures de l'application ; « traite mes "
+    "factures » = lister_pieces_a_traiter, lire_piece pour chacune, puis classer_facture (dépense à "
+    "répartir et/ou charge déductible, justificatif, copie dans le dossier d'archives du bien, mémoire du "
+    "fournisseur). Demander l'accord pour un fournisseur nouveau ou un classement incertain. "
     "Annoncer clairement chaque document produit et chaque modification faite."
 )
 

@@ -10,6 +10,7 @@ d'erreur : il peut corriger sa demande et réessayer.
 Rien de personnel ici (dépôt public) : les textes sont génériques, les
 données viennent de la base.
 """
+import base64
 import contextvars
 import datetime
 import json
@@ -17,13 +18,16 @@ import logging
 from decimal import Decimal
 from urllib.parse import urlencode
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 
-from . import archives, documents
+from . import archives, documents, pieces
 from .calculators import BailCalculator
-from .models import Bail, Immeuble, Regularisation
+from .models import (
+    Bail, ChargeFiscale, CleRepartition, Depense, Fournisseur, Immeuble, PieceRecue, Regularisation,
+)
 from .patrimoine_calculators import (
     FiscaliteCalculator, PatrimoineCalculator, RatiosCalculator, RentabiliteCalculator,
 )
@@ -41,6 +45,14 @@ class ErreurOutil(Exception):
 
 class OutilInconnu(Exception):
     pass
+
+
+class AvecImages:
+    """Résultat d'outil accompagné d'images JPEG, que Claude regarde en plus du JSON."""
+
+    def __init__(self, donnees, images):
+        self.donnees = donnees
+        self.images = images
 
 
 OUTILS = {}
@@ -125,8 +137,14 @@ def appeler(nom, arguments, utilisateur, url_base=''):
         journal.exception("Erreur dans l'outil MCP %s", nom)
         return {"content": [{"type": "text", "text": "Erreur interne de l'application (voir le journal du conteneur)."}],
                 "isError": True}
+    images = []
+    if isinstance(resultat, AvecImages):
+        images, resultat = resultat.images, resultat.donnees
     texte = resultat if isinstance(resultat, str) else json.dumps(resultat, ensure_ascii=False, default=_en_json)
-    return {"content": [{"type": "text", "text": texte}], "isError": False}
+    contenu = [{"type": "text", "text": texte}]
+    contenu += [{"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(image).decode('ascii')}
+                for image in images]
+    return {"content": contenu, "isError": False}
 
 
 # --------------------------------------------------------------------------- aides
@@ -340,6 +358,7 @@ def lire_finances(utilisateur, immeuble_id, annee=None):
         "depenses": [
             {"id": d.pk, "date": d.date, "libelle": d.libelle, "montant": d.montant,
              "cle_repartition": d.cle_repartition.nom if d.cle_repartition else None,
+             "justificatif": bool(d.justificatif),
              "periode": [d.date_debut, d.date_fin] if d.date_debut and d.date_fin else None}
             for d in immeuble.depenses.select_related('cle_repartition').filter(date__year=annee).order_by('date')
         ],
@@ -363,7 +382,7 @@ def lire_finances(utilisateur, immeuble_id, annee=None):
     "lister_alertes", "Ce qui demande une action",
     "Liste les points à traiter : jours sans tarification, révisions de loyer possibles (tarification "
     "en vigueur depuis plus d'un an avec un indice), locataires sans e-mail, régularisations non "
-    "payées, biens sans dossier d'archives, sauvegardes qui ne se font plus.",
+    "payées, biens sans dossier d'archives, sauvegardes qui ne se font plus, factures reçues à traiter.",
     lecture_seule=True,
 )
 def lister_alertes(utilisateur):
@@ -401,6 +420,10 @@ def lister_alertes(utilisateur):
             "message": (f"Régularisation du {regul.date_debut.strftime('%d/%m/%Y')} au "
                         f"{regul.date_fin.strftime('%d/%m/%Y')} non marquée payée (solde {regul.solde} €)."),
         })
+    en_attente = PieceRecue.objects.filter(statut='A_TRAITER').count()
+    if en_attente:
+        alertes.append({"type": "factures", "message": (
+            f"{en_attente} facture(s) reçue(s) à traiter (voir lister_pieces_a_traiter).")})
     from . import sauvegardes
     probleme_sauvegarde = sauvegardes.alerte()
     if probleme_sauvegarde:
@@ -516,3 +539,389 @@ def definir_dossier_archives(utilisateur, immeuble_id, chemin):
         "ancien_dossier": ancien,
         "nouveau_dossier": immeuble.dossier_archives or None,
     }
+
+
+# --------------------------------------------------------------------------- factures reçues
+
+DESTINATIONS = {
+    'depense': 'DEPENSE', 'charge_fiscale': 'CHARGE_FISCALE', 'les_deux': 'LES_DEUX', 'archive': 'ARCHIVE',
+}
+TYPES_CHARGE_FISCALE = [code for code, _ in ChargeFiscale.TYPE_CHARGE_CHOICES]
+STATUTS_PIECE = {'a_traiter': ['A_TRAITER'], 'traitee': ['TRAITEE'], 'ignoree': ['IGNOREE'],
+                 'toutes': ['A_TRAITER', 'TRAITEE', 'IGNOREE']}
+
+
+def _piece(piece_id):
+    piece = PieceRecue.objects.filter(pk=piece_id).first()
+    if not piece:
+        raise ErreurOutil(f"Pièce n° {piece_id} introuvable (voir lister_pieces_a_traiter).")
+    return piece
+
+
+def _piece_resume(piece):
+    resume = {
+        "id": piece.pk,
+        "nom": piece.nom_origine,
+        "format": "pdf" if piece.est_pdf else "image",
+        "taille_ko": max(1, piece.taille // 1024),
+        "recue_le": timezone.localtime(piece.recue_le).strftime('%Y-%m-%d %H:%M'),
+        "note": piece.note or None,
+        "statut": piece.get_statut_display(),
+        "lien": _url(piece.fichier.url),
+    }
+    if piece.statut != 'A_TRAITER':
+        resume.update(traitee_le=timezone.localtime(piece.traitee_le).strftime('%Y-%m-%d %H:%M')
+                      if piece.traitee_le else None, resultat=piece.resultat or None)
+    return resume
+
+
+def _fournisseur_resume(f):
+    return {
+        "id": f.pk, "nom": f.nom, "reference": f.reference or None,
+        "immeuble_id": f.immeuble_id, "immeuble": f.immeuble.nom if f.immeuble else None,
+        "destination": f.destination.lower(),
+        "cle_repartition_id": f.cle_repartition_id,
+        "cle_repartition": f.cle_repartition.nom if f.cle_repartition else None,
+        "type_charge_fiscale": f.type_charge_fiscale or None,
+        "libelle_habituel": f.libelle or None, "notes": f.notes or None,
+        "nombre_factures": f.nombre_factures, "derniere_facture": f.derniere_facture,
+    }
+
+
+def _date_iso(valeur, champ):
+    try:
+        return datetime.date.fromisoformat(str(valeur))
+    except ValueError:
+        raise ErreurOutil(f"{champ} : date invalide {valeur!r} (format AAAA-MM-JJ).")
+
+
+def _euros(montant):
+    """123.45 -> « 123,45 € » (pour les textes lus par la personne)."""
+    return f"{montant:.2f} €".replace('.', ',')
+
+
+def _montant(valeur, champ):
+    montant = Decimal(str(valeur)).quantize(Decimal('0.01'))
+    if montant <= 0:
+        raise ErreurOutil(f"{champ} : le montant doit être positif.")
+    return montant
+
+
+def _cle(cle_repartition_id, immeuble):
+    cle = CleRepartition.objects.filter(pk=cle_repartition_id, immeuble=immeuble).first()
+    if not cle:
+        raise ErreurOutil(f"Clé de répartition n° {cle_repartition_id} introuvable pour « {immeuble.nom} ».")
+    return cle
+
+
+def _valider(objet):
+    try:
+        objet.full_clean()
+    except ValidationError as e:
+        raise ErreurOutil(" ".join(f"{champ} : {' '.join(msgs)}" for champ, msgs in e.message_dict.items()))
+
+
+@outil(
+    "lister_pieces_a_traiter", "Factures reçues à traiter",
+    "Factures (photos ou PDF) envoyées par la personne depuis la page Factures de l'application, avec "
+    "tout ce qu'il faut pour les classer : la mémoire des fournisseurs (comment leurs factures ont été "
+    "classées jusqu'ici), les immeubles (dossier d'archives, clés de répartition) et les types de charges "
+    "fiscales. Ensuite, pour chaque pièce : lire_piece pour la regarder, puis classer_facture. "
+    "Fournisseur connu et facture semblable aux précédentes : classer comme d'habitude en l'annonçant. "
+    "Sinon (nouveau fournisseur, bien ou montant incertain) : proposer le classement et attendre l'accord. "
+    "statut=traitee ou ignoree pour retrouver ce qui a déjà été fait.",
+    {"statut": {"type": "string", "enum": list(STATUTS_PIECE)}},
+    lecture_seule=True,
+)
+def lister_pieces_a_traiter(utilisateur, statut='a_traiter'):
+    if statut not in STATUTS_PIECE:
+        raise ErreurOutil(f"statut : valeurs possibles {', '.join(STATUTS_PIECE)}.")
+    choisies = PieceRecue.objects.filter(statut__in=STATUTS_PIECE[statut])
+    ordre = 'recue_le' if statut == 'a_traiter' else '-traitee_le'
+    pieces_liste = list(choisies.order_by(ordre)[:50])
+    return {
+        "statut": statut,
+        "nombre": choisies.count(),
+        "pieces": [_piece_resume(p) for p in pieces_liste],
+        "fournisseurs_connus": [
+            _fournisseur_resume(f)
+            for f in Fournisseur.objects.select_related('immeuble', 'cle_repartition')
+        ],
+        "immeubles": [
+            {"id": i.pk, "nom": i.nom, "ville": i.ville, "dossier_archives": i.dossier_archives or None,
+             "cles_repartition": [{"id": c.pk, "nom": c.nom} for c in i.cles_repartition.all()]}
+            for i in Immeuble.objects.prefetch_related('cles_repartition').order_by('nom')
+        ],
+        "types_charge_fiscale": dict(ChargeFiscale.TYPE_CHARGE_CHOICES),
+        "page_envoi": _url(reverse('app_factures')),
+    }
+
+
+@outil(
+    "lire_piece", "Regarder une facture reçue",
+    "Montre la pièce : l'image de la photo, ou pour un PDF le texte extrait et l'image des pages "
+    "(3 pages à la fois ; « page » pour la suite). Lire le fournisseur, la date, le montant TTC, la "
+    "période couverte et un éventuel n° de client ou de contrat (utile pour reconnaître le bien).",
+    {"piece_id": ENTIER, "page": ENTIER}, requis=("piece_id",), lecture_seule=True,
+)
+def lire_piece(utilisateur, piece_id, page=1):
+    piece = _piece(piece_id)
+    try:
+        lecture = pieces.images_pour_claude(piece, page)
+    except pieces.ErreurPiece as e:
+        raise ErreurOutil(str(e))
+    except FileNotFoundError:
+        raise ErreurOutil("Le fichier de cette pièce est introuvable sur le disque.")
+    donnees = {
+        "piece": _piece_resume(piece),
+        "pages_total": lecture['pages_total'],
+        "pages_montrees": lecture['pages_montrees'],
+    }
+    if lecture['texte'] is not None:
+        donnees["texte_pdf"] = lecture['texte']
+    return AvecImages(donnees, lecture['images'])
+
+
+@outil(
+    "classer_facture", "Enregistrer et archiver une facture reçue",
+    "Classe une pièce à traiter. destination : depense = charge à répartir entre les locataires "
+    "(cle_repartition_id obligatoire, comptée dans les régularisations de charges ; date_debut et "
+    "date_fin = période couverte par la facture) ; charge_fiscale = charge déductible non récupérable "
+    "(type_charge_fiscale obligatoire) ; les_deux = les deux (montant_a_repartir et montant_deductible "
+    "si la facture se partage, ex. taxe foncière et taxe d'ordures ménagères) ; archive = seulement "
+    "archiver. La pièce devient le justificatif. Avec archiver (par défaut), une copie est enregistrée "
+    "dans le dossier d'archives du bien, nommée « date fournisseur - libellé - montant ». Le fournisseur "
+    "est retenu pour la prochaine fois (reference_fournisseur = n° de client ou de contrat, "
+    "notes_fournisseur = ce qui aidera à classer ses prochaines factures). Refuse une dépense ou charge "
+    "identique déjà enregistrée, sauf confirmer_doublon=true (après accord de la personne).",
+    {
+        "piece_id": ENTIER, "immeuble_id": ENTIER,
+        "fournisseur": {"type": "string", "description": "Nom court du fournisseur, ex. « EDF »."},
+        "date": {"type": "string", "description": "Date de la facture, AAAA-MM-JJ."},
+        "montant": {"type": "number", "description": "Montant TTC total de la facture, en euros."},
+        "libelle": {"type": "string", "description": "Libellé de la dépense, tel qu'il apparaîtra "
+                                                     "(ex. « EDF - Électricité parties communes »)."},
+        "destination": {"type": "string", "enum": list(DESTINATIONS)},
+        "cle_repartition_id": ENTIER,
+        "montant_a_repartir": NOMBRE,
+        "date_debut": DATE, "date_fin": DATE,
+        "type_charge_fiscale": {"type": "string", "enum": TYPES_CHARGE_FISCALE},
+        "montant_deductible": NOMBRE,
+        "annee_fiscale": ENTIER,
+        "reference_fournisseur": TEXTE,
+        "notes_fournisseur": TEXTE,
+        "archiver": BOOLEEN,
+        "confirmer_doublon": BOOLEEN,
+    },
+    requis=("piece_id", "immeuble_id", "fournisseur", "date", "montant", "libelle", "destination"),
+)
+def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, montant, libelle, destination,
+                    cle_repartition_id=None, montant_a_repartir=None, date_debut=None, date_fin=None,
+                    type_charge_fiscale=None, montant_deductible=None, annee_fiscale=None,
+                    reference_fournisseur='', notes_fournisseur=None, archiver=True, confirmer_doublon=False):
+    piece = _piece(piece_id)
+    if piece.statut != 'A_TRAITER':
+        raise ErreurOutil(f"Cette pièce est déjà « {piece.get_statut_display()} » : {piece.resultat}")
+    immeuble = _immeuble(immeuble_id)
+    if destination not in DESTINATIONS:
+        raise ErreurOutil(f"destination : valeurs possibles {', '.join(DESTINATIONS)}.")
+    code = DESTINATIONS[destination]
+    nom_fournisseur = (fournisseur or '').strip()[:200]
+    libelle = (libelle or '').strip()[:200]
+    if not nom_fournisseur or not libelle:
+        raise ErreurOutil("fournisseur et libelle ne peuvent pas être vides.")
+    date_facture = _date_iso(date, "date")
+    total = _montant(montant, "montant")
+    reference = (reference_fournisseur or '').strip()[:100]
+    if code == 'ARCHIVE' and not archiver:
+        raise ErreurOutil("destination=archive avec archiver=false : il n'y aurait rien à faire.")
+
+    a_repartir = deductible = None
+    cle = None
+    if code in ('DEPENSE', 'LES_DEUX'):
+        if not cle_repartition_id:
+            noms = ", ".join(f"{c.pk} = {c.nom}" for c in immeuble.cles_repartition.all())
+            raise ErreurOutil(
+                "cle_repartition_id est obligatoire pour une charge à répartir (sans clé, elle ne serait "
+                f"comptée dans aucune régularisation). Clés de « {immeuble.nom} » : {noms or 'aucune'}.")
+        cle = _cle(cle_repartition_id, immeuble)
+        a_repartir = _montant(montant_a_repartir if montant_a_repartir is not None else total, "montant_a_repartir")
+    if code in ('CHARGE_FISCALE', 'LES_DEUX'):
+        if type_charge_fiscale not in TYPES_CHARGE_FISCALE:
+            raise ErreurOutil(f"type_charge_fiscale obligatoire : {', '.join(TYPES_CHARGE_FISCALE)}.")
+        deductible = _montant(montant_deductible if montant_deductible is not None else total,
+                              "montant_deductible")
+    annee = annee_fiscale or date_facture.year
+    if not 1990 <= annee <= 2100:
+        raise ErreurOutil("annee_fiscale : valeur invalide.")
+
+    if not confirmer_doublon:
+        doublons = []
+        if a_repartir is not None:
+            doublons += [f"dépense n° {d.pk} « {d.libelle} » du {d.date:%d/%m/%Y}"
+                         for d in immeuble.depenses.filter(date=date_facture, montant=a_repartir)]
+        if deductible is not None:
+            doublons += [f"charge fiscale n° {c.pk} {c.get_type_charge_display()} {c.annee}"
+                         for c in immeuble.charges_fiscales.filter(annee=annee, type_charge=type_charge_fiscale,
+                                                                   montant=deductible)]
+        if doublons:
+            raise ErreurOutil(
+                "Doublon possible, rien n'a été enregistré : " + " ; ".join(doublons) + ". S'il s'agit bien "
+                "d'une autre facture, recommencer avec confirmer_doublon=true après accord de la personne.")
+
+    resultat = []
+    depense = charge = None
+    if a_repartir is not None:
+        depense = Depense(immeuble=immeuble, cle_repartition=cle, date=date_facture, libelle=libelle,
+                          montant=a_repartir,
+                          date_debut=_date_iso(date_debut, "date_debut") if date_debut else None,
+                          date_fin=_date_iso(date_fin, "date_fin") if date_fin else None)
+        depense.justificatif.name = piece.fichier.name
+        _valider(depense)
+        depense.save()
+        resultat.append(f"dépense n° {depense.pk} ({_euros(a_repartir)}, clé {cle.nom})")
+    if deductible is not None:
+        charge = ChargeFiscale(immeuble=immeuble, type_charge=type_charge_fiscale, annee=annee,
+                               montant=deductible, libelle=libelle)
+        charge.justificatif.name = piece.fichier.name
+        _valider(charge)
+        charge.save()
+        resultat.append(f"charge fiscale n° {charge.pk} ({charge.get_type_charge_display()} {annee}, "
+                        f"{_euros(deductible)})")
+
+    # L'archivage vient en dernier : s'il est impossible (pas de dossier choisi),
+    # l'erreur annule tout ce qui précède (transaction de appeler()).
+    chemin_archive = ''
+    if archiver:
+        chemin_archive = _erreur_archives(
+            archives.enregistrer_nouveau_fichier, immeuble,
+            pieces.nom_archive(piece, date_facture, nom_fournisseur, libelle, total),
+            pieces.lire_contenu(piece))
+        resultat.append(f"archivée dans « {chemin_archive} »")
+
+    memoire = _retenir_fournisseur(nom_fournisseur, immeuble, reference, code, cle, type_charge_fiscale or '',
+                                   libelle, notes_fournisseur, date_facture)
+
+    piece.statut = 'TRAITEE'
+    piece.traitee_le = timezone.now()
+    piece.immeuble = immeuble
+    piece.fournisseur = memoire
+    piece.depense = depense
+    piece.charge_fiscale = charge
+    piece.chemin_archive = chemin_archive
+    piece.resultat = f"{nom_fournisseur}, {date_facture:%d/%m/%Y}, {_euros(total)} → " + " ; ".join(resultat)
+    piece.save()
+    journal.info("Facture classée par %s : pièce %s → %s", utilisateur, piece.pk, piece.resultat)
+    return {
+        "piece_id": piece.pk,
+        "resultat": piece.resultat,
+        "depense_id": depense.pk if depense else None,
+        "charge_fiscale_id": charge.pk if charge else None,
+        "archive": {
+            "chemin": chemin_archive,
+            "lien": _url(reverse('app_archives_fichier') + '?' + urlencode({'chemin': chemin_archive})),
+        } if chemin_archive else None,
+        "fournisseur_memorise": _fournisseur_resume(memoire),
+        "reste_a_traiter": PieceRecue.objects.filter(statut='A_TRAITER').count(),
+    }
+
+
+def _retenir_fournisseur(nom, immeuble, reference, destination, cle, type_charge, libelle, notes, date_facture):
+    """Met à jour (ou crée) la ligne de mémoire du fournisseur pour ce bien."""
+    du_bien = Fournisseur.objects.filter(nom__iexact=nom, immeuble=immeuble)
+    memoire = du_bien.filter(reference__iexact=reference).first()
+    if memoire is None and not reference and du_bien.count() == 1:
+        memoire = du_bien.first()
+    if memoire is None and reference:
+        memoire = du_bien.filter(reference='').first()
+    if memoire is None:
+        memoire = Fournisseur(nom=nom, immeuble=immeuble)
+    if reference:
+        memoire.reference = reference
+    memoire.destination = destination
+    memoire.cle_repartition = cle
+    memoire.type_charge_fiscale = type_charge
+    memoire.libelle = libelle
+    if notes is not None:
+        memoire.notes = notes.strip()
+    memoire.nombre_factures += 1
+    if not memoire.derniere_facture or date_facture > memoire.derniere_facture:
+        memoire.derniere_facture = date_facture
+    memoire.save()
+    return memoire
+
+
+@outil(
+    "ignorer_piece", "Mettre de côté une pièce reçue",
+    "Marque une pièce comme ignorée, sans rien enregistrer ni archiver (envoi en double, document "
+    "sans rapport...), avec la raison. La personne peut la remettre à traiter depuis la page Factures.",
+    {"piece_id": ENTIER, "raison": TEXTE}, requis=("piece_id", "raison"),
+)
+def ignorer_piece(utilisateur, piece_id, raison):
+    piece = _piece(piece_id)
+    if piece.statut != 'A_TRAITER':
+        raise ErreurOutil(f"Cette pièce est déjà « {piece.get_statut_display()} ».")
+    piece.statut = 'IGNOREE'
+    piece.traitee_le = timezone.now()
+    piece.resultat = f"Ignorée : {raison.strip()[:500]}"
+    piece.save(update_fields=['statut', 'traitee_le', 'resultat'])
+    return {"piece_id": piece.pk, "resultat": piece.resultat,
+            "reste_a_traiter": PieceRecue.objects.filter(statut='A_TRAITER').count()}
+
+
+@outil(
+    "memoriser_fournisseur", "Corriger la mémoire d'un fournisseur",
+    "Crée, corrige ou supprime (supprimer=true) une ligne de la mémoire des fournisseurs, par exemple "
+    "quand la personne précise à quel bien correspond un n° de contrat. Avec fournisseur_id : modifie "
+    "cette ligne (seuls les paramètres donnés changent) ; sans : crée une ligne (nom obligatoire). "
+    "classer_facture tient déjà la mémoire à jour : cet outil sert aux corrections.",
+    {
+        "fournisseur_id": ENTIER, "nom": TEXTE, "immeuble_id": ENTIER, "reference": TEXTE,
+        "destination": {"type": "string", "enum": list(DESTINATIONS)},
+        "cle_repartition_id": ENTIER,
+        "type_charge_fiscale": {"type": "string", "enum": TYPES_CHARGE_FISCALE},
+        "libelle": TEXTE, "notes": TEXTE, "supprimer": BOOLEEN,
+    },
+)
+def memoriser_fournisseur(utilisateur, fournisseur_id=None, nom=None, immeuble_id=None, reference=None,
+                          destination=None, cle_repartition_id=None, type_charge_fiscale=None, libelle=None,
+                          notes=None, supprimer=False):
+    if fournisseur_id:
+        memoire = Fournisseur.objects.filter(pk=fournisseur_id).first()
+        if not memoire:
+            raise ErreurOutil(f"Fournisseur n° {fournisseur_id} introuvable (voir lister_pieces_a_traiter).")
+        if supprimer:
+            resume = _fournisseur_resume(memoire)
+            memoire.delete()
+            return {"supprime": resume}
+    else:
+        if supprimer:
+            raise ErreurOutil("supprimer=true demande fournisseur_id.")
+        if not (nom or '').strip():
+            raise ErreurOutil("nom est obligatoire pour créer une ligne.")
+        memoire = Fournisseur()
+    if nom is not None and nom.strip():
+        memoire.nom = nom.strip()[:200]
+    if immeuble_id is not None:
+        memoire.immeuble = _immeuble(immeuble_id)
+    if reference is not None:
+        memoire.reference = reference.strip()[:100]
+    if destination is not None:
+        if destination not in DESTINATIONS:
+            raise ErreurOutil(f"destination : valeurs possibles {', '.join(DESTINATIONS)}.")
+        memoire.destination = DESTINATIONS[destination]
+    if cle_repartition_id is not None:
+        if not memoire.immeuble:
+            raise ErreurOutil("Une clé de répartition demande un immeuble (immeuble_id).")
+        memoire.cle_repartition = _cle(cle_repartition_id, memoire.immeuble)
+    elif memoire.cle_repartition and memoire.cle_repartition.immeuble_id != memoire.immeuble_id:
+        memoire.cle_repartition = None
+    if type_charge_fiscale is not None:
+        memoire.type_charge_fiscale = type_charge_fiscale
+    if libelle is not None:
+        memoire.libelle = libelle.strip()[:200]
+    if notes is not None:
+        memoire.notes = notes.strip()
+    _valider(memoire)
+    memoire.save()
+    return {"fournisseur": _fournisseur_resume(memoire)}

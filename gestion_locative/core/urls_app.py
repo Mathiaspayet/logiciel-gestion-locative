@@ -13,6 +13,10 @@ urlpatterns = [
     # Depenses
     path('depenses/ajouter/', views_app.depense_quick_add_view, name='app_depense_quick_add'),
 
+    # Factures envoyées depuis le téléphone (classées ensuite par Claude)
+    path('factures/', views_app.factures_view, name='app_factures'),
+    path('factures/<int:pk>/miniature/', views_app.piece_miniature_view, name='app_piece_miniature'),
+
     # Immeubles - detail + tabs
     path('immeubles/<int:pk>/', views_app.immeuble_detail_view, name='app_immeuble_detail'),
     path('immeubles/<int:pk>/tab/<str:tab>/', views_app.immeuble_tab_view, name='app_immeuble_tab'),
