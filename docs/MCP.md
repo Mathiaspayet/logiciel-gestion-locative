@@ -95,8 +95,11 @@ Sans SSH :
    **Exécuter à la date suivante** (aujourd'hui), **Ne pas répéter**. Script :
 
    ```bash
-   cd /volume1/docker/gestion-locative && docker compose up -d
+   export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"; cd /volume1/docker/gestion-locative && docker compose up -d
    ```
+
+   (La première partie indique où se trouve `docker` : le Planificateur de tâches
+   ne le sait pas toujours.)
 
 3. Sélectionnez la tâche → **Exécuter**. L'application redémarre (quelques
    secondes) avec le dossier partagé.
