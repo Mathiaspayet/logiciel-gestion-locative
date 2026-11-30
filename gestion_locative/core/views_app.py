@@ -1622,3 +1622,19 @@ def piece_miniature_view(request, pk):
     reponse = HttpResponse(image, content_type='image/jpeg')
     reponse['Cache-Control'] = 'private, max-age=86400'
     return reponse
+
+
+@login_required
+def point_comptable_zip_view(request, jeton):
+    """ZIP des justificatifs d'un trimestre (lien donné par Claude, valable 7 jours)."""
+    from core import comptable
+    from core.models import Reglages
+
+    try:
+        annee, trimestre = comptable.depuis_jeton(jeton)
+    except comptable.ErreurComptable:
+        raise Http404("Lien invalide ou expiré")
+    contenu = comptable.fichier_zip(annee, trimestre, Reglages.charger().email_nom_expediteur)
+    reponse = HttpResponse(contenu, content_type='application/zip')
+    reponse['Content-Disposition'] = _disposition('attachment', f"Point comptable {annee}-T{trimestre}.zip")
+    return reponse

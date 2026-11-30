@@ -453,6 +453,9 @@ class Depense(models.Model):
     # pièce reçue (core/pieces.py) : voir fichier_encore_utilise().
     justificatif = models.FileField(upload_to='justificatifs/%Y/', null=True, blank=True,
                                     verbose_name="Justificatif")
+    payee_compte_perso = models.BooleanField(
+        default=False, verbose_name="Payée depuis le compte personnel",
+        help_text="Signalé au comptable dans le point trimestriel.")
 
     def __str__(self):
         return f"{self.date} - {self.libelle} ({self.montant}€)"
@@ -781,6 +784,9 @@ class ChargeFiscale(models.Model):
     montant = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Montant (€)")
     libelle = models.CharField(max_length=200, blank=True, verbose_name="Libellé détaillé")
     justificatif = models.FileField(upload_to='justificatifs_fiscaux/', null=True, blank=True, verbose_name="Justificatif")
+    payee_compte_perso = models.BooleanField(
+        default=False, verbose_name="Payée depuis le compte personnel",
+        help_text="Signalé au comptable dans le point trimestriel.")
     date_creation = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -1014,6 +1020,12 @@ class Reglages(models.Model):
     # visite de la page Réglages.
     adresse_publique = models.URLField(blank=True)
 
+    # Point trimestriel au comptable (core/comptable.py).
+    comptable_email = models.EmailField(blank=True, verbose_name="E-mail du comptable")
+    comptable_nom = models.CharField(max_length=100, blank=True, verbose_name="Nom du comptable")
+    point_comptable_dernier = models.CharField(
+        max_length=7, blank=True, help_text="Dernier trimestre envoyé, ex. 2026-T3")
+
     class Meta:
         verbose_name = "Réglages"
         verbose_name_plural = "Réglages"
@@ -1059,6 +1071,7 @@ class Fournisseur(models.Model):
     type_charge_fiscale = models.CharField(max_length=30, choices=ChargeFiscale.TYPE_CHARGE_CHOICES,
                                            blank=True)
     libelle = models.CharField(max_length=200, blank=True, verbose_name="Libellé habituel")
+    payee_compte_perso = models.BooleanField(default=False, verbose_name="Habituellement payée par le compte perso")
     notes = models.TextField(blank=True)
     nombre_factures = models.PositiveIntegerField(default=0)
     derniere_facture = models.DateField(null=True, blank=True)
@@ -1098,6 +1111,10 @@ class PieceRecue(models.Model):
                                        related_name='pieces')
     chemin_archive = models.CharField(max_length=500, blank=True,
                                       help_text="Copie enregistrée dans les archives du NAS")
+    # Renseignés au classement : rangent la pièce dans le bon trimestre (point comptable).
+    date_document = models.DateField(null=True, blank=True, help_text="Date de la facture ou fin du relevé")
+    montant = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    payee_compte_perso = models.BooleanField(default=False)
 
     class Meta:
         verbose_name = "Pièce reçue"

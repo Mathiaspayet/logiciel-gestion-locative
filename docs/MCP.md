@@ -43,6 +43,7 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 - « Vérifie mon relevé de novembre. » (après l'avoir déposé dans la page Factures)
 - « Envoie la quittance de novembre à la locataire de l'appartement A1. »
 - « Active la quittance automatique pour tous les baux en cours. »
+- « Prépare le point TVA du trimestre pour le comptable. »
 
 ## Ce que Claude peut faire (outils)
 
@@ -66,6 +67,8 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 | `envoyer_quittance` | envoyer tout de suite une quittance par e-mail au locataire (après votre accord) |
 | `regler_quittance_automatique` | cocher ou décocher la quittance automatique d'un bail |
 | `lister_envois` | journal des e-mails envoyés, réglages d'envoi, prochains envois |
+| `preparer_point_comptable` | documents du trimestre, loyers soumis à TVA, nouveaux loyers, ZIP à déposer, brouillon d'e-mail |
+| `noter_point_comptable` | noter le point du trimestre comme envoyé (arrête le rappel) |
 
 Dans Claude, chaque outil peut être réglé sur *Toujours autoriser*, *Demander* ou
 *Bloqué* (page du connecteur → permissions des outils). Conseil : laissez
@@ -156,6 +159,27 @@ Le mot de passe est enregistré **chiffré** avec la clé secrète de l'applicat
 le lire. Il ne sert qu'à envoyer des e-mails et se révoque à tout moment sur la
 même page Google. Chaque envoi, réussi ou non, est visible dans « Derniers
 envois » ; un échec est réessayé (3 fois au plus) et signalé dans les alertes.
+
+## Point trimestriel au comptable (TVA)
+
+1. Au début de chaque trimestre, le récapitulatif hebdomadaire (et Claude)
+   rappelle d'envoyer le point du trimestre précédent.
+2. Dans Claude : **« Prépare le point TVA du 3e trimestre »**. Claude rassemble :
+   les factures classées (avec la mention **payée par compte perso** si c'est le
+   cas), les relevés et autres documents, les dépenses saisies à la main, les
+   loyers soumis à TVA, les nouveaux loyers et les régularisations.
+3. Il donne un **lien vers un ZIP** de tous les justificatifs et des avis
+   d'échéance (connexion à l'application nécessaire) : à déposer sur le portail
+   du cabinet comptable.
+4. Il montre le **brouillon de l'e-mail** (même forme que d'habitude), l'ajuste
+   avec vous, puis le crée comme **brouillon dans votre Gmail** (connecteur
+   Gmail). Vous le relisez et l'envoyez vous-même : Claude ne l'envoie jamais.
+5. Dites-lui « c'est envoyé » : le rappel s'arrête jusqu'au trimestre suivant.
+
+L'adresse du comptable se règle dans **Réglages → E-mails** (elle reste dans la
+base de l'application). Une facture payée depuis le compte personnel se signale
+au classement (Claude le demande en cas de doute et retient l'habitude du
+fournisseur) ou dans le formulaire de la dépense.
 
 ## Archives du NAS : ce que l'application a le droit de faire
 

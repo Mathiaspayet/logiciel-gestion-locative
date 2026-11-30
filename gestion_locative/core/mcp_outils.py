@@ -387,7 +387,8 @@ def lire_finances(utilisateur, immeuble_id, annee=None):
     "Liste les points à traiter : jours sans tarification, révisions de loyer possibles (tarification "
     "en vigueur depuis plus d'un an avec un indice), locataires sans e-mail, régularisations non "
     "payées, régularisation annuelle des charges à faire, fin de bail proche, biens sans dossier "
-    "d'archives, sauvegardes qui ne se font plus, factures reçues à traiter, e-mails non envoyés.",
+    "d'archives, sauvegardes qui ne se font plus, factures reçues à traiter, e-mails non envoyés, point "
+    "trimestriel au comptable à envoyer.",
     lecture_seule=True,
 )
 def lister_alertes(utilisateur):
@@ -453,6 +454,15 @@ def lister_alertes(utilisateur):
             alertes.append({"type": "email", "message": (
                 f"E-mail non envoyé le {timezone.localtime(envoi.cree_le):%d/%m/%Y %H:%M} "
                 f"(« {envoi.sujet} ») : {envoi.erreur}")})
+    from . import comptable
+    annee_t, trimestre_t = comptable.trimestre_precedent(aujourd_hui)
+    fin_t = comptable.bornes(annee_t, trimestre_t)[1]
+    concerne = reglages.comptable_email or Bail.objects.filter(soumis_tva=True, actif=True).exists()
+    if (concerne and (aujourd_hui - fin_t).days <= 45
+            and reglages.point_comptable_dernier < comptable.cle(annee_t, trimestre_t)):
+        alertes.append({"type": "comptable", "message": (
+            f"Point TVA du {comptable.ordinal(trimestre_t)} trimestre {annee_t} à envoyer au comptable "
+            "(demander à Claude : « prépare le point TVA du trimestre »).")})
     en_attente = PieceRecue.objects.filter(statut='A_TRAITER').count()
     if en_attente:
         alertes.append({"type": "factures", "message": (
@@ -616,7 +626,8 @@ def _fournisseur_resume(f):
         "cle_repartition_id": f.cle_repartition_id,
         "cle_repartition": f.cle_repartition.nom if f.cle_repartition else None,
         "type_charge_fiscale": f.type_charge_fiscale or None,
-        "libelle_habituel": f.libelle or None, "notes": f.notes or None,
+        "libelle_habituel": f.libelle or None, "payee_compte_perso_habituellement": f.payee_compte_perso,
+        "notes": f.notes or None,
         "nombre_factures": f.nombre_factures, "derniere_facture": f.derniere_facture,
     }
 
@@ -727,8 +738,11 @@ def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
     "archiver. La pièce devient le justificatif. Avec archiver (par défaut), une copie est enregistrée "
     "dans le dossier d'archives du bien, nommée « date fournisseur - libellé - montant ». Le fournisseur "
     "est retenu pour la prochaine fois (reference_fournisseur = n° de client ou de contrat, "
-    "notes_fournisseur = ce qui aidera à classer ses prochaines factures). Refuse une dépense ou charge "
-    "identique déjà enregistrée, sauf confirmer_doublon=true (après accord de la personne).",
+    "notes_fournisseur = ce qui aidera à classer ses prochaines factures). payee_compte_perso=true si "
+    "la facture a été payée depuis le compte personnel et non le compte de la gestion (signalé au "
+    "comptable ; en cas de doute et sans habitude connue du fournisseur, le demander). Refuse une "
+    "dépense ou charge identique déjà enregistrée, sauf confirmer_doublon=true (après accord de la "
+    "personne).",
     {
         "piece_id": ENTIER, "immeuble_id": ENTIER,
         "fournisseur": {"type": "string", "description": "Nom court du fournisseur, ex. « EDF »."},
@@ -745,6 +759,7 @@ def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
         "annee_fiscale": ENTIER,
         "reference_fournisseur": TEXTE,
         "notes_fournisseur": TEXTE,
+        "payee_compte_perso": BOOLEEN,
         "archiver": BOOLEEN,
         "confirmer_doublon": BOOLEEN,
     },
@@ -753,7 +768,8 @@ def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
 def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, montant, libelle, destination,
                     cle_repartition_id=None, montant_a_repartir=None, date_debut=None, date_fin=None,
                     type_charge_fiscale=None, montant_deductible=None, annee_fiscale=None,
-                    reference_fournisseur='', notes_fournisseur=None, archiver=True, confirmer_doublon=False):
+                    reference_fournisseur='', notes_fournisseur=None, payee_compte_perso=False, archiver=True,
+                    confirmer_doublon=False):
     piece = _piece(piece_id)
     if piece.statut != 'A_TRAITER':
         raise ErreurOutil(f"Cette pièce est déjà « {piece.get_statut_display()} » : {piece.resultat}")
@@ -810,14 +826,15 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
         depense = Depense(immeuble=immeuble, cle_repartition=cle, date=date_facture, libelle=libelle,
                           montant=a_repartir,
                           date_debut=_date_iso(date_debut, "date_debut") if date_debut else None,
-                          date_fin=_date_iso(date_fin, "date_fin") if date_fin else None)
+                          date_fin=_date_iso(date_fin, "date_fin") if date_fin else None,
+                          payee_compte_perso=payee_compte_perso)
         depense.justificatif.name = piece.fichier.name
         _valider(depense)
         depense.save()
         resultat.append(f"dépense n° {depense.pk} ({_euros(a_repartir)}, clé {cle.nom})")
     if deductible is not None:
         charge = ChargeFiscale(immeuble=immeuble, type_charge=type_charge_fiscale, annee=annee,
-                               montant=deductible, libelle=libelle)
+                               montant=deductible, libelle=libelle, payee_compte_perso=payee_compte_perso)
         charge.justificatif.name = piece.fichier.name
         _valider(charge)
         charge.save()
@@ -835,7 +852,9 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
         resultat.append(f"archivée dans « {chemin_archive} »")
 
     memoire = _retenir_fournisseur(nom_fournisseur, immeuble, reference, code, cle, type_charge_fiscale or '',
-                                   libelle, notes_fournisseur, date_facture)
+                                   libelle, notes_fournisseur, date_facture, payee_compte_perso)
+    if payee_compte_perso:
+        resultat.append("payée par le compte perso")
 
     piece.statut = 'TRAITEE'
     piece.traitee_le = timezone.now()
@@ -844,6 +863,9 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
     piece.depense = depense
     piece.charge_fiscale = charge
     piece.chemin_archive = chemin_archive
+    piece.date_document = date_facture
+    piece.montant = total
+    piece.payee_compte_perso = payee_compte_perso
     piece.resultat = f"{nom_fournisseur}, {date_facture:%d/%m/%Y}, {_euros(total)} → " + " ; ".join(resultat)
     piece.save()
     journal.info("Facture classée par %s : pièce %s → %s", utilisateur, piece.pk, piece.resultat)
@@ -861,7 +883,8 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
     }
 
 
-def _retenir_fournisseur(nom, immeuble, reference, destination, cle, type_charge, libelle, notes, date_facture):
+def _retenir_fournisseur(nom, immeuble, reference, destination, cle, type_charge, libelle, notes, date_facture,
+                         payee_compte_perso=False):
     """Met à jour (ou crée) la ligne de mémoire du fournisseur pour ce bien."""
     du_bien = Fournisseur.objects.filter(nom__iexact=nom, immeuble=immeuble)
     memoire = du_bien.filter(reference__iexact=reference).first()
@@ -877,6 +900,7 @@ def _retenir_fournisseur(nom, immeuble, reference, destination, cle, type_charge
     memoire.cle_repartition = cle
     memoire.type_charge_fiscale = type_charge
     memoire.libelle = libelle
+    memoire.payee_compte_perso = payee_compte_perso
     if notes is not None:
         memoire.notes = notes.strip()
     memoire.nombre_factures += 1
@@ -915,12 +939,12 @@ def ignorer_piece(utilisateur, piece_id, raison):
         "destination": {"type": "string", "enum": list(DESTINATIONS)},
         "cle_repartition_id": ENTIER,
         "type_charge_fiscale": {"type": "string", "enum": TYPES_CHARGE_FISCALE},
-        "libelle": TEXTE, "notes": TEXTE, "supprimer": BOOLEEN,
+        "libelle": TEXTE, "notes": TEXTE, "payee_compte_perso": BOOLEEN, "supprimer": BOOLEEN,
     },
 )
 def memoriser_fournisseur(utilisateur, fournisseur_id=None, nom=None, immeuble_id=None, reference=None,
                           destination=None, cle_repartition_id=None, type_charge_fiscale=None, libelle=None,
-                          notes=None, supprimer=False):
+                          notes=None, payee_compte_perso=None, supprimer=False):
     if fournisseur_id:
         memoire = Fournisseur.objects.filter(pk=fournisseur_id).first()
         if not memoire:
@@ -957,6 +981,8 @@ def memoriser_fournisseur(utilisateur, fournisseur_id=None, nom=None, immeuble_i
         memoire.libelle = libelle.strip()[:200]
     if notes is not None:
         memoire.notes = notes.strip()
+    if payee_compte_perso is not None:
+        memoire.payee_compte_perso = payee_compte_perso
     _valider(memoire)
     memoire.save()
     return {"fournisseur": _fournisseur_resume(memoire)}
@@ -985,7 +1011,8 @@ def _periodes_de_loyer(bail, debut, fin):
     "comprises, au prorata en cas d'entrée, de sortie ou de révision), avec les noms des locataires pour "
     "reconnaître les virements ; régularisations de charges non marquées payées (solde positif = dû par "
     "le locataire, négatif = à lui rendre). Débits attendus : échéances de crédit et dépenses "
-    "enregistrées. Un loyer peut arriver en plusieurs virements (part CAF/APL + locataire) ou juste "
+    "enregistrées (celles payées par le compte perso n'apparaissent pas sur le relevé de la gestion). "
+    "Un loyer peut arriver en plusieurs virements (part CAF/APL + locataire) ou juste "
     "avant/après la période (relevé voisin). Comparer et dire clairement : reçu, manquant, écart de "
     "montant, opérations du relevé qui ne correspondent à rien. Ne modifie rien.",
     {"date_debut": DATE, "date_fin": DATE}, requis=("date_debut", "date_fin"), lecture_seule=True,
@@ -1036,7 +1063,8 @@ def operations_attendues(utilisateur, date_debut, date_fin):
             date_echeance__range=(debut, fin)).order_by('date_echeance')
     ]
     depenses = [
-        {"id": d.pk, "immeuble": d.immeuble.nom, "date": d.date, "libelle": d.libelle, "montant": d.montant}
+        {"id": d.pk, "immeuble": d.immeuble.nom, "date": d.date, "libelle": d.libelle, "montant": d.montant,
+         "payee_compte_perso": d.payee_compte_perso}
         for d in Depense.objects.select_related('immeuble').filter(date__range=(debut, fin)).order_by('date')
     ]
     return {
@@ -1056,11 +1084,12 @@ def operations_attendues(utilisateur, date_debut, date_fin):
     "contrat...) : la marque comme traitée avec un résumé de ce qui a été fait ou constaté (ex. « Relevé "
     "de novembre vérifié : 5 loyers reçus, manque A2 (650 €) »). Avec immeuble_id, en range aussi une "
     "copie dans le dossier d'archives de ce bien, sous nom_fichier (sans extension, ex. « 2026-11 Relevé "
-    "Banque Populaire » ; par défaut date du jour + nom d'origine).",
-    {"piece_id": ENTIER, "resume": TEXTE, "immeuble_id": ENTIER, "nom_fichier": TEXTE},
+    "Banque Populaire » ; par défaut date du jour + nom d'origine). date_document : date du document, ou "
+    "dernier jour d'un relevé (le range dans le bon trimestre pour le point comptable).",
+    {"piece_id": ENTIER, "resume": TEXTE, "immeuble_id": ENTIER, "nom_fichier": TEXTE, "date_document": DATE},
     requis=("piece_id", "resume"),
 )
-def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichier=None):
+def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichier=None, date_document=None):
     piece = _piece(piece_id)
     if piece.statut != 'A_TRAITER':
         raise ErreurOutil(f"Cette pièce est déjà « {piece.get_statut_display()} » : {piece.resultat}")
@@ -1079,6 +1108,8 @@ def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichie
             archives.enregistrer_nouveau_fichier, immeuble, base + extension, pieces.lire_contenu(piece))
         piece.immeuble = immeuble
         resultat += f" — archivé dans « {piece.chemin_archive} »"
+    if date_document:
+        piece.date_document = _date_iso(date_document, "date_document")
     piece.statut = 'TRAITEE'
     piece.traitee_le = timezone.now()
     piece.resultat = resultat
@@ -1185,3 +1216,61 @@ def lister_envois(utilisateur, limite=20):
         ],
         "envois": [_envoi_resume(e) for e in EnvoiEmail.objects.all()[:max(1, min(limite, 100))]],
     }
+
+
+# --------------------------------------------------------------------------- point comptable
+
+@outil(
+    "preparer_point_comptable", "Préparer le point trimestriel (TVA) au comptable",
+    "Rassemble le trimestre (1 à 4) : factures classées (fournisseur, montant, payée ou non par le compte "
+    "perso), relevés et autres documents, dépenses et charges saisies à la main, loyers soumis à TVA (hors "
+    "taxe, TVA, TTC), nouveaux loyers, régularisations ; renvoie un lien (7 jours, connexion à "
+    "l'application nécessaire) vers un ZIP de tous les justificatifs et des avis d'échéance, à déposer sur "
+    "le portail du comptable, et un brouillon d'e-mail (objet et texte, sur le modèle habituel de la "
+    "personne). Ensuite : montrer le brouillon, l'ajuster avec la personne, puis le créer comme BROUILLON "
+    "dans sa boîte Gmail (connecteur Gmail) à l'adresse du comptable ; ne jamais l'envoyer soi-même. "
+    "Une fois que la personne dit l'avoir envoyé : noter_point_comptable. Signaler les factures pas encore "
+    "traitées.",
+    {"annee": ENTIER, "trimestre": ENTIER}, requis=("annee", "trimestre"), lecture_seule=True,
+)
+def preparer_point_comptable(utilisateur, annee, trimestre):
+    from . import comptable
+
+    try:
+        donnees = comptable.contenu(annee, trimestre)
+    except comptable.ErreurComptable as e:
+        raise ErreurOutil(str(e))
+    reglages = Reglages.charger()
+    lien = _url(reverse('app_point_comptable_zip', kwargs={'jeton': comptable.jeton(annee, trimestre)}))
+    return {
+        **donnees,
+        "comptable": {"email": reglages.comptable_email, "nom": reglages.comptable_nom or None}
+        if reglages.comptable_email else None,
+        "remarque_comptable": None if reglages.comptable_email else (
+            "Adresse du comptable non enregistrée : la demander à la personne (ou la trouver dans ses e-mails) "
+            "et lui proposer de la noter dans Réglages."),
+        "deja_note_envoye": reglages.point_comptable_dernier >= comptable.cle(annee, trimestre),
+        "lien_zip": lien,
+        "brouillon": comptable.brouillon(donnees, reglages.email_nom_expediteur),
+    }
+
+
+@outil(
+    "noter_point_comptable", "Noter le point trimestriel comme envoyé",
+    "À appeler quand la personne confirme avoir envoyé le point du trimestre au comptable : le rappel "
+    "trimestriel s'arrête jusqu'au trimestre suivant.",
+    {"annee": ENTIER, "trimestre": ENTIER}, requis=("annee", "trimestre"),
+)
+def noter_point_comptable(utilisateur, annee, trimestre):
+    from . import comptable
+
+    try:
+        comptable.bornes(annee, trimestre)
+    except comptable.ErreurComptable as e:
+        raise ErreurOutil(str(e))
+    reglages = Reglages.charger()
+    valeur = comptable.cle(annee, trimestre)
+    if valeur > reglages.point_comptable_dernier:
+        reglages.point_comptable_dernier = valeur
+        reglages.save(update_fields=['point_comptable_dernier'])
+    return {"dernier_trimestre_envoye": reglages.point_comptable_dernier}

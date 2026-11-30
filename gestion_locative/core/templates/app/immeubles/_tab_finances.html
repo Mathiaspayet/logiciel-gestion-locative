@@ -106,7 +106,7 @@
             {% for dep in depenses %}
             <div class="border border-gray-200 rounded-lg p-3 flex items-center justify-between">
                 <div>
-                    <p class="text-sm font-medium text-gray-900">{{ dep.libelle }}{% if dep.justificatif %} <a href="{{ dep.justificatif.url }}" target="_blank" rel="noopener" class="text-xs font-normal text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}</p>
+                    <p class="text-sm font-medium text-gray-900">{{ dep.libelle }}{% if dep.justificatif %} <a href="{{ dep.justificatif.url }}" target="_blank" rel="noopener" class="text-xs font-normal text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}{% if dep.payee_compte_perso %} <span class="text-xs font-normal text-gray-500">(compte perso)</span>{% endif %}</p>
                     <p class="text-xs text-gray-500">{{ dep.date|date:"d/m/Y" }}{% if dep.cle_repartition %} - {{ dep.cle_repartition.nom }}{% endif %}</p>
                 </div>
                 <div class="flex items-center gap-2">
@@ -142,7 +142,7 @@
                     {% for dep in depenses %}
                     <tr class="hover:bg-gray-50">
                         <td class="py-2 px-3 text-sm text-gray-600">{{ dep.date|date:"d/m/Y" }}</td>
-                        <td class="py-2 px-3 text-sm text-gray-900">{{ dep.libelle }}{% if dep.justificatif %} <a href="{{ dep.justificatif.url }}" target="_blank" rel="noopener" class="ml-1 text-xs text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}</td>
+                        <td class="py-2 px-3 text-sm text-gray-900">{{ dep.libelle }}{% if dep.justificatif %} <a href="{{ dep.justificatif.url }}" target="_blank" rel="noopener" class="ml-1 text-xs text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}{% if dep.payee_compte_perso %} <span class="ml-1 text-xs text-gray-500">(compte perso)</span>{% endif %}</td>
                         <td class="py-2 px-3 text-sm text-gray-600">{{ dep.cle_repartition.nom|default:"-" }}</td>
                         <td class="py-2 px-3 text-sm text-right font-medium text-gray-900">{{ dep.montant|euro }}</td>
                         <td class="py-2 px-3 text-right">

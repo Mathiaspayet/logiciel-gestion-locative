@@ -1375,6 +1375,7 @@ class McpConnexionTests(McpFixture):
             "lister_pieces_a_traiter", "lire_piece", "classer_facture", "ignorer_piece", "memoriser_fournisseur",
             "operations_attendues", "classer_document",
             "envoyer_quittance", "regler_quittance_automatique", "lister_envois",
+            "preparer_point_comptable", "noter_point_comptable",
         })
 
     def test_renouvellement_du_jeton(self):
@@ -2304,3 +2305,108 @@ class EmailsTests(McpFixture):
                                       solde=Decimal("-300"), payee=True)
         erreur, alertes = self.outil(self.jeton, "lister_alertes")
         self.assertNotIn("regularisation_annuelle", {a["type"] for a in alertes["alertes"]})
+
+
+
+# ─── Point trimestriel au comptable ──────────────────────────────────────────
+
+import zipfile  # noqa: E402
+
+
+class PointComptableTests(FacturesFixture):
+
+    def setUp(self):
+        super().setUp()
+        # Local commercial soumis à TVA, loyer trimestriel, révisé au 1er février 2026
+        local = Local.objects.create(immeuble=self.immeuble, numero_porte="C", surface_m2=Decimal("80"))
+        self.bail_tva = Bail.objects.create(local=local, date_debut=date(2025, 10, 1), frequence_paiement="TRIMESTRIEL",
+                                            soumis_tva=True, taux_tva=Decimal("20"))
+        BailTarification.objects.create(bail=self.bail_tva, date_debut=date(2025, 10, 1), date_fin=date(2026, 1, 31),
+                                        loyer_hc=Decimal("3000"), charges=Decimal("0"))
+        BailTarification.objects.create(bail=self.bail_tva, date_debut=date(2026, 2, 1), loyer_hc=Decimal("3100"),
+                                        charges=Decimal("0"), reason="Révision ILC")
+        Occupant.objects.create(bail=self.bail_tva, nom="Commerce", prenom="", role="LOCATAIRE")
+
+        # Une facture payée par le compte perso (février), un relevé (fin mars), une facture d'avril
+        facture = self.piece_photo()
+        erreur, resultat = self.outil(
+            self.jeton, "classer_facture", piece_id=facture.pk, immeuble_id=self.immeuble.pk, fournisseur="Plombier",
+            date="2026-02-10", montant=120, libelle="Plombier - fuite", destination="charge_fiscale",
+            type_charge_fiscale="TRAVAUX", payee_compte_perso=True, archiver=False)
+        self.assertFalse(erreur, resultat)
+        self.envoyer(SimpleUploadedFile("releve_mars.csv", RELEVE_CSV, content_type="text/csv"))
+        releve = PieceRecue.objects.get(nom_origine="releve_mars.csv")
+        self.outil(self.jeton, "classer_document", piece_id=releve.pk, resume="Relevé vérifié",
+                   date_document="2026-03-31")
+        self.envoyer(SimpleUploadedFile("IMG_avril.jpg", photo_de_facture(couleur=(255, 255, 255)),
+                                        content_type="image/jpeg"))
+        avril = PieceRecue.objects.get(nom_origine="IMG_avril.jpg")
+        self.outil(self.jeton, "classer_facture", piece_id=avril.pk, immeuble_id=self.immeuble.pk,
+                   fournisseur="EDF", date="2026-04-12", montant=80, libelle="EDF", destination="archive")
+        # Une dépense saisie à la main en mars, sans pièce
+        Depense.objects.create(immeuble=self.immeuble, date=date(2026, 3, 15), libelle="Eau", montant=Decimal("45.50"))
+
+    def test_point_du_trimestre(self):
+        erreur, point = self.outil(self.jeton, "preparer_point_comptable", annee=2026, trimestre=1)
+        self.assertFalse(erreur, point)
+        self.assertEqual([(f["fournisseur"], f["montant"], f["payee_compte_perso"]) for f in point["factures"]],
+                         [("Plombier", "120.00", True)])  # la facture d'avril n'en fait pas partie
+        self.assertEqual(len(point["documents"]), 1)
+        self.assertEqual(point["depenses_et_charges_sans_piece"][0]["libelle"], "Eau")
+        tva = point["loyers_soumis_tva"]
+        self.assertEqual(len(tva), 1)  # le trimestre de loyer qui commence en janvier
+        self.assertEqual((tva[0]["du"], tva[0]["au"]), ("2026-01-01", "2026-03-31"))
+        self.assertEqual(point["nouveaux_loyers"][0]["loyer_hc"], "3100.00")
+        self.assertIsNone(point["comptable"])
+        self.assertIn("Adresse du comptable", point["remarque_comptable"])
+
+        brouillon = point["brouillon"]
+        self.assertEqual(brouillon["objet"], "TVA 1er trimestre 2026")
+        self.assertIn("- facture Plombier : 120,00 € (payée par compte perso)", brouillon["texte"])
+        self.assertIn("- Eau : 45,50 €", brouillon["texte"])
+        self.assertIn("avis d'échéance du loyer Residence A du T1 2026", brouillon["texte"])
+        self.assertIn("Nouveaux montants de loyers et charges", brouillon["texte"])
+
+        # Le ZIP : connexion exigée, lien signé
+        chemin = urlsplit(point["lien_zip"]).path
+        self.client.logout()
+        self.assertEqual(self.client.get(chemin).status_code, 302)
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get(chemin[:-4] + "abcd/").status_code, 404)
+        reponse = self.client.get(chemin)
+        self.assertEqual(reponse["Content-Type"], "application/zip")
+        with zipfile.ZipFile(io.BytesIO(reponse.content)) as archive:
+            noms = archive.namelist()
+            self.assertIn("Factures/2026-02-10 Plombier - 120,00 €.jpg", noms)
+            self.assertIn("Documents/2026-03-31 releve_mars.csv", noms)
+            self.assertTrue(any(n.startswith("Avis d'échéance/") and n.endswith(".pdf") for n in noms))
+            self.assertIn("TVA 1er trimestre 2026", archive.read("Point trimestriel.txt").decode())
+
+    def test_rappel_et_mention_compte_perso(self):
+        from core.models import Fournisseur
+        self.assertTrue(Fournisseur.objects.get(nom="Plombier").payee_compte_perso)
+        self.assertTrue(ChargeFiscale.objects.get(type_charge="TRAVAUX").payee_compte_perso)
+
+        with mock.patch("core.mcp_outils.timezone.localdate", return_value=date(2026, 4, 10)):
+            erreur, alertes = self.outil(self.jeton, "lister_alertes")
+            messages_comptable = [a["message"] for a in alertes["alertes"] if a["type"] == "comptable"]
+            self.assertEqual(len(messages_comptable), 1)
+            self.assertIn("1er trimestre 2026", messages_comptable[0])
+
+            erreur, resultat = self.outil(self.jeton, "noter_point_comptable", annee=2026, trimestre=1)
+            self.assertEqual(resultat["dernier_trimestre_envoye"], "2026-T1")
+            erreur, alertes = self.outil(self.jeton, "lister_alertes")
+            self.assertNotIn("comptable", {a["type"] for a in alertes["alertes"]})
+        erreur, point = self.outil(self.jeton, "preparer_point_comptable", annee=2026, trimestre=1)
+        self.assertTrue(point["deja_note_envoye"])
+        erreur, message = self.outil(self.jeton, "preparer_point_comptable", annee=2026, trimestre=5)
+        self.assertTrue(erreur)
+
+        # Le comptable se règle dans la page Réglages
+        donnees = {"enregistrer_email": "1", "email_adresse": "", "email_nom_expediteur": "", "mot_de_passe": "",
+                   "email_serveur": "smtp.gmail.com", "email_port": "587", "envois_heure": "08:00",
+                   "quittances_jour": "5", "quittances_message": "x", "rappels_jour": "0",
+                   "comptable_email": "comptable@example.com", "comptable_nom": "Cabinet"}
+        self.client.post("/app/reglages/", donnees)
+        erreur, point = self.outil(self.jeton, "preparer_point_comptable", annee=2026, trimestre=1)
+        self.assertEqual(point["comptable"], {"email": "comptable@example.com", "nom": "Cabinet"})
