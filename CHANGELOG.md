@@ -2,7 +2,7 @@
 
 ## [2026-11-30] - Suppression de l'ancienne interface d'administration
 
-Toute la gestion se fait désormais dans `/app/`. La suite passe à 77 tests.
+Toute la gestion se fait désormais dans `/app/`. La suite passe à 80 tests.
 
 ### Étape 1 — Doublons supprimés
 - Les indicateurs qui n'existaient que dans l'ancien tableau de bord immeuble
@@ -23,6 +23,14 @@ Toute la gestion se fait désormais dans `/app/`. La suite passe à 77 tests.
 - **Échéancier d'un crédit** : suivi des échéances payées.
 - **Quittances du mois en ZIP** pour tout un immeuble (onglet Locaux).
 - **Mot de passe** : changement depuis le bas du menu latéral.
+
+### Correction trouvée pendant les vérifications
+- **Dates vides dans les fenêtres de modification** (bug antérieur) : Django
+  écrivait la date au format français (JJ/MM/AAAA) dans des champs « date » qui
+  n'acceptent que AAAA-MM-JJ. La date s'affichait vide et le navigateur refusait
+  d'envoyer le formulaire (modifier un bail, un crédit, une dépense...). Corrigé
+  pour tous les formulaires ; les dates par défaut (aujourd'hui) s'affichent aussi.
+- Déclaration d'une vacance : le local est présélectionné quand l'immeuble n'en a qu'un.
 
 ### Étape 3 — Admin supprimée
 - `/admin/` n'existe plus (page 404) ; Jazzmin est retiré des dépendances.

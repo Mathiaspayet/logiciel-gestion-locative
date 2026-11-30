@@ -14,12 +14,26 @@ INPUT_CLASS = 'w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focu
 INPUT_CLASS_MOBILE = 'w-full px-3 py-3 border border-gray-300 rounded-lg text-base focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none'
 
 
+def _dates_au_format_iso(form):
+    """Les champs <input type="date"> n'acceptent que le format AAAA-MM-JJ.
+
+    Sans cela, Django ecrit la date a la francaise (JJ/MM/AAAA) : le navigateur
+    affiche alors un champ vide, et refuse d'envoyer le formulaire tant que la
+    date n'est pas ressaisie (modification d'un bail, d'un credit...).
+    """
+    for field in form.fields.values():
+        widget = field.widget
+        if isinstance(widget, forms.DateInput) and widget.input_type == 'date':
+            widget.format = '%Y-%m-%d'
+
+
 def _apply_css(form_class):
     """Applique les classes CSS Tailwind a tous les widgets d'un formulaire."""
     original_init = form_class.__init__
 
     def new_init(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
+        _dates_au_format_iso(self)
         for field in self.fields.values():
             existing = field.widget.attrs.get('class', '')
             if not existing:
@@ -53,6 +67,7 @@ class DepenseQuickForm(forms.ModelForm):
         self.fields['cle_repartition'].empty_label = "-- Aucune --"
         self.fields['date_debut'].required = False
         self.fields['date_fin'].required = False
+        _dates_au_format_iso(self)
 
 
 # ─── Immeuble ─────────────────────────────────────────────────────────────────
@@ -412,6 +427,9 @@ class VacanceLocativeForm(forms.ModelForm):
         self.fields['notes'].required = False
         if immeuble:
             self.fields['local'].queryset = Local.objects.filter(immeuble=immeuble)
+            # Un seul local dans l'immeuble : pas la peine de le faire choisir.
+            if not self.instance.pk and self.fields['local'].queryset.count() == 1:
+                self.initial.setdefault('local', self.fields['local'].queryset.first().pk)
 
 
 # ─── Mot de passe ────────────────────────────────────────────────────────────

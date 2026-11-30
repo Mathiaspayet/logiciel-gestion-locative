@@ -1250,3 +1250,22 @@ class SansAdminTests(BaseFixture):
             reponse = self.client.get(url)
             self.assertEqual(reponse.status_code, 302, url)
             self.assertTrue(reponse['Location'].startswith('/app/login/'), url)
+
+
+class DatesDesFormulairesTests(ConnecteFixture):
+    """Les champs <input type="date"> exigent AAAA-MM-JJ : sinon la date s'affiche
+    vide et le navigateur bloque l'envoi des formulaires de modification."""
+
+    def test_date_existante_affichee(self):
+        bail = Bail.objects.create(local=self.local, date_debut=date(2024, 3, 15))
+        html = self.client.get(f'/app/baux/{bail.pk}/modifier/').content.decode()
+        self.assertIn('value="2024-03-15"', html)
+        self.assertNotIn('15/03/2024', html)
+
+    def test_date_par_defaut_affichee(self):
+        html = self.client.get('/app/depenses/ajouter/').content.decode()
+        self.assertIn(f'value="{self.aujourd_hui.isoformat()}"', html)
+
+    def test_local_unique_preselectionne(self):
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/vacances/creer/').content.decode()
+        self.assertIn(f'<option value="{self.local.pk}" selected>', html)
