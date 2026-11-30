@@ -43,6 +43,8 @@ INSTRUCTIONS = (
     "factures » = lister_pieces_a_traiter, lire_piece pour chacune, puis classer_facture (dépense à "
     "répartir et/ou charge déductible, justificatif, copie dans le dossier d'archives du bien, mémoire du "
     "fournisseur). Demander l'accord pour un fournisseur nouveau ou un classement incertain. "
+    "Relevé bancaire (même page, PDF ou CSV) : lire_piece, operations_attendues sur la période du relevé, "
+    "comparer, faire le point avec la personne, puis classer_document. "
     "Annoncer clairement chaque document produit et chaque modification faite."
 )
 

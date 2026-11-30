@@ -40,6 +40,7 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 - « L'IRL du 3e trimestre est à 147,20 : prépare les courriers de révision. »
 - « Montre-moi les dossiers des archives, on va choisir celui de chaque bien. »
 - « Traite mes factures. » (après les avoir photographiées dans la page Factures)
+- « Vérifie mon relevé de novembre. » (après l'avoir déposé dans la page Factures)
 
 ## Ce que Claude peut faire (outils)
 
@@ -58,6 +59,8 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 | `classer_facture` | enregistrer la facture (dépense à répartir et/ou charge déductible), l'archiver, retenir le fournisseur |
 | `ignorer_piece` | mettre de côté une pièce (doublon, document sans rapport) |
 | `memoriser_fournisseur` | corriger la mémoire d'un fournisseur (bien, n° de contrat, habitudes) |
+| `operations_attendues` | loyers, régularisations, échéances de crédit et dépenses attendus sur une période |
+| `classer_document` | marquer un document traité (relevé, courrier…) avec un résumé, et l'archiver si besoin |
 
 Dans Claude, chaque outil peut être réglé sur *Toujours autoriser*, *Demander* ou
 *Bloqué* (page du connecteur → permissions des outils). Conseil : laissez
@@ -96,6 +99,27 @@ classement (Claude vous demande si c'est bien une autre facture) ; si la copie n
 peut pas être archivée (pas de dossier choisi pour le bien), rien n'est
 enregistré. La page **Factures** montre ce qui attend, ce qui a été fait (avec
 la copie archivée) et ce que Claude a retenu de chaque fournisseur.
+
+## Vérifier un relevé bancaire
+
+1. Téléchargez le relevé sur le site de la banque : en **CSV** (export
+   « tableur », le plus fiable) ou en PDF. Déposez-le dans la page **Factures**
+   (« Choisir des fichiers »).
+2. Dans Claude : **« Vérifie mon relevé »**. Claude lit le relevé, demande à
+   l'application ce qui devait y figurer sur la période (`operations_attendues`) :
+   - **crédits** : chaque loyer dû, charges comprises, au prorata en cas d'entrée,
+     de sortie ou de révision, avec le nom des locataires pour reconnaître les
+     virements ; les régularisations de charges non marquées payées ;
+   - **débits** : les échéances de crédit et les dépenses enregistrées ;
+
+   puis vous dit ce qui est **reçu**, ce qui **manque**, les **écarts** de
+   montant et les opérations qu'il ne reconnaît pas. Un loyer peut arriver en
+   deux virements (part CAF + locataire) ou sur le relevé voisin : Claude en tient
+   compte.
+3. C'est une vérification : **rien n'est modifié** dans l'application. Claude
+   marque ensuite le relevé comme traité, avec le résumé du constat
+   (`classer_document`), et en range une copie dans le dossier d'un bien si vous
+   le souhaitez.
 
 ## Archives du NAS : ce que l'application a le droit de faire
 

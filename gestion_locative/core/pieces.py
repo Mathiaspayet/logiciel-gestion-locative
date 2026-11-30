@@ -1,7 +1,8 @@
 """
 Factures reçues : envoi depuis le téléphone, lecture par Claude, classement.
 
-1. La personne photographie une facture (ou choisit un PDF) dans la page
+1. La personne photographie une facture (ou choisit un PDF, ou le relevé
+   bancaire en CSV) dans la page
    Factures de l'application : enregistrer_piece() la range dans la « boîte de
    réception » (modèle PieceRecue, fichier dans le dossier des justificatifs).
 2. Claude, avec le connecteur, liste les pièces à traiter et les regarde :
@@ -22,7 +23,9 @@ from django.core.files.base import ContentFile
 journal = logging.getLogger(__name__)
 
 EXTENSIONS_IMAGES = ('.jpg', '.jpeg', '.png', '.webp')
-EXTENSIONS_ACCEPTEES = EXTENSIONS_IMAGES + ('.pdf',)
+# Export « tableur » d'un relevé bancaire : lu comme du texte.
+EXTENSIONS_TEXTE = ('.csv',)
+EXTENSIONS_ACCEPTEES = EXTENSIONS_IMAGES + ('.pdf',) + EXTENSIONS_TEXTE
 TAILLE_MAX = 20 * 1024 * 1024  # 20 Mo, comme l'écriture dans les archives
 
 # Claude réduit de toute façon les images au-delà d'environ 1 600 pixels de
@@ -47,7 +50,8 @@ def verifier_contenu(nom, contenu):
     extension = _extension(nom)
     if extension not in EXTENSIONS_ACCEPTEES:
         raise ErreurPiece(
-            f"« {nom} » : format non pris en charge. Envoyez une photo (JPG, PNG) ou un PDF."
+            f"« {nom} » : format non pris en charge. Envoyez une photo (JPG, PNG), un PDF "
+            "ou un relevé bancaire en CSV."
         )
     if not contenu:
         raise ErreurPiece(f"« {nom} » est vide.")
@@ -56,6 +60,10 @@ def verifier_contenu(nom, contenu):
     if extension == '.pdf':
         if not contenu.lstrip()[:5].startswith(b'%PDF'):
             raise ErreurPiece(f"« {nom} » n'est pas un PDF valide.")
+        return
+    if extension in EXTENSIONS_TEXTE:
+        if b'\x00' in contenu:
+            raise ErreurPiece(f"« {nom} » n'est pas un fichier texte (CSV) lisible.")
         return
     from PIL import Image
     try:
@@ -100,6 +108,14 @@ def lire_contenu(piece):
         return fichier.read()
 
 
+def texte_du_fichier(contenu):
+    """Texte d'un CSV : UTF-8 si possible, sinon l'encodage Windows des banques."""
+    try:
+        return contenu.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return contenu.decode('cp1252', errors='replace')
+
+
 # --------------------------------------------------------------------------- images
 
 def _image_en_jpeg(image, cote_max):
@@ -136,8 +152,16 @@ def _page_pdf_en_image(document, index, cote_max):
     return page.render(scale=echelle).to_pil()
 
 
-def images_pour_claude(piece, page=1):
-    """Ce que Claude regarde : images JPEG allégées, et le texte d'un PDF.
+def _tronquer(texte):
+    if len(texte) > TEXTE_PDF_MAX:
+        return texte[:TEXTE_PDF_MAX] + "\n[... texte tronqué ...]"
+    return texte
+
+
+def images_pour_claude(piece, page=1, avec_images=True):
+    """Ce que Claude regarde : images JPEG allégées, et le texte d'un PDF ou d'un CSV.
+
+    avec_images=False : seulement le texte (suffit pour un relevé bancaire en PDF).
 
     Returns:
         dict: images (liste de bytes JPEG), pages_total, pages_montrees, texte
@@ -145,6 +169,9 @@ def images_pour_claude(piece, page=1):
     from PIL import Image
 
     contenu = lire_contenu(piece)
+    if piece.est_texte:
+        return {'images': [], 'pages_total': 1, 'pages_montrees': [1],
+                'texte': _tronquer(texte_du_fichier(contenu).strip()) or None}
     if not piece.est_pdf:
         with Image.open(io.BytesIO(contenu)) as image:
             return {'images': [_image_en_jpeg(image, COTE_MAX_CLAUDE)], 'pages_total': 1,
@@ -157,7 +184,7 @@ def images_pour_claude(piece, page=1):
             raise ErreurPiece("Ce PDF ne contient aucune page.")
         if not 1 <= page <= total:
             raise ErreurPiece(f"page : le PDF a {total} page(s).")
-        montrees = list(range(page, min(total, page + PAGES_PDF_PAR_LECTURE - 1) + 1))
+        montrees = list(range(page, min(total, page + PAGES_PDF_PAR_LECTURE - 1) + 1)) if avec_images else []
         images = [_image_en_jpeg(_page_pdf_en_image(document, numero - 1, COTE_MAX_CLAUDE), COTE_MAX_CLAUDE)
                   for numero in montrees]
         textes = []
@@ -168,15 +195,15 @@ def images_pour_claude(piece, page=1):
         texte = "\n".join(textes)
     finally:
         document.close()
-    if len(texte) > TEXTE_PDF_MAX:
-        texte = texte[:TEXTE_PDF_MAX] + "\n[... texte tronqué ...]"
-    return {'images': images, 'pages_total': total, 'pages_montrees': montrees, 'texte': texte or None}
+    return {'images': images, 'pages_total': total, 'pages_montrees': montrees, 'texte': _tronquer(texte) or None}
 
 
 def miniature(piece):
     """Petite image JPEG pour la liste de la page Factures."""
     from PIL import Image
 
+    if piece.est_texte:
+        raise ErreurPiece("Pas de miniature pour un fichier texte.")
     contenu = lire_contenu(piece)
     if piece.est_pdf:
         document = _ouvrir_pdf(contenu)
