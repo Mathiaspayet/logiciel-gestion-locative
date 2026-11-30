@@ -1,18 +1,23 @@
 # ============================================================
 # GitHub Actions - Tests, puis Build & Push Docker Image
 # ============================================================
-# Déclenché à chaque push sur master.
+# Push sur master :
 # 1. Lance la suite de tests Django.
 # 2. Seulement si elle passe : build l'image Docker et la push sur
 #    GitHub Container Registry.
 # Watchtower sur le Synology détecte la nouvelle image et redéploie :
 # sans l'étape 1, un commit cassé partirait directement en production.
+#
+# Pull request vers master : uniquement l'étape 1, pour voir le résultat
+# des tests sur la pull request AVANT de fusionner (aucune image publiée).
 # ============================================================
 
 name: Build & Deploy
 
 on:
   push:
+    branches: [master]
+  pull_request:
     branches: [master]
 
 env:
@@ -50,8 +55,10 @@ jobs:
         run: python manage.py test core
 
   build-and-push:
-    # Pas d'image (donc pas de déploiement) si un test échoue.
+    # Pas d'image (donc pas de déploiement) si un test échoue,
+    # ni pour une pull request (seul un push sur master déploie).
     needs: tests
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
