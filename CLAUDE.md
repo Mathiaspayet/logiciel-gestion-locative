@@ -48,6 +48,9 @@ charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
 - E-mails (`core/envois.py`) : envoyés depuis le Gmail réglé dans Réglages ; le
   mot de passe d'application est chiffré avec la clé secrète, jamais en clair ni
   dans le `.env`. Tout envoi passe par `envois.envoyer()` (journal EnvoiEmail).
+- Chrome du NAS (`core/chrome.py`, projet `veille_chrome_nas`) : ses
+  téléchargements sont montés en lecture seule ; l'application n'écrit que dans
+  le dossier « à déposer », et n'y remplace que ses dossiers `AAAA-Tn`.
 - Sauvegardes (`core/sauvegardes.py`) : dossier `/sauvegardes` réservé à
   l'application, qui n'y supprime que ses propres fichiers
   `gestion_locative_*.tar.gz`.

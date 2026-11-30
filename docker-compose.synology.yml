@@ -36,6 +36,11 @@ services:
       # elle y supprime ses propres anciennes sauvegardes. Le créer d'abord dans
       # File Station. Voir GUIDE_INSTALLATION_NAS.md, section 9.
       # - "/volume1/CHEMIN/DES/SAUVEGARDES:/sauvegardes"
+      # Chrome du NAS (projet veille_chrome_nas) : ses téléchargements, en
+      # lecture seule, et les fichiers que Claude y dépose sur un site (voir
+      # docs/MCP.md, « Chrome du NAS »). Dossiers créés par ce projet.
+      # - "/volume1/docker/veille_chrome_nas/donnees/chrome/Downloads:/chrome/telechargements:ro"
+      # - "/volume1/docker/veille_chrome_nas/donnees/a-deposer:/chrome/a-deposer"
     labels:
       - "com.centurylinklabs.watchtower.scope=gestion-locative"
 

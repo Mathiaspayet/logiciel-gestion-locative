@@ -44,6 +44,8 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 - « Envoie la quittance de novembre à la locataire de l'appartement A1. »
 - « Active la quittance automatique pour tous les baux en cours. »
 - « Prépare le point TVA du trimestre pour le comptable. »
+- « Récupère ma facture EDF de novembre dans le Chrome du NAS et traite-la. »
+- « Dépose les justificatifs du 3e trimestre sur le portail du comptable. »
 
 ## Ce que Claude peut faire (outils)
 
@@ -69,6 +71,9 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 | `lister_envois` | journal des e-mails envoyés, réglages d'envoi, prochains envois |
 | `preparer_point_comptable` | documents du trimestre, loyers soumis à TVA, nouveaux loyers, ZIP à déposer, brouillon d'e-mail |
 | `noter_point_comptable` | noter le point du trimestre comme envoyé (arrête le rappel) |
+| `lister_telechargements_chrome` | fichiers récemment téléchargés dans le Chrome du NAS |
+| `importer_telechargements_chrome` | les faire entrer dans les factures reçues |
+| `preparer_depot_comptable` | préparer les justificatifs du trimestre à déposer avec le Chrome du NAS |
 
 Dans Claude, chaque outil peut être réglé sur *Toujours autoriser*, *Demander* ou
 *Bloqué* (page du connecteur → permissions des outils). Conseil : laissez
@@ -181,6 +186,48 @@ base de l'application). Une facture payée depuis le compte personnel se signale
 au classement (Claude le demande en cas de doute et retient l'habitude du
 fournisseur) ou dans le formulaire de la dépense.
 
+## Chrome du NAS : factures en ligne et dépôt chez le comptable
+
+Avec le connecteur **Chrome du NAS** (projet `veille_chrome_nas`), Claude pilote
+un Chrome qui tourne sur le NAS et dans lequel **vous vous êtes connecté
+vous-même** (banque, fournisseur d'énergie, portail du comptable). Les deux
+applications se partagent deux dossiers :
+
+- `donnees/chrome/Downloads` du projet Chrome : les **téléchargements** de
+  Chrome (les PDF y sont toujours enregistrés). L'application les lit, en
+  **lecture seule**, et fait entrer ceux que Claude choisit dans la page
+  Factures (`lister_telechargements_chrome`, `importer_telechargements_chrome`).
+  Ensuite, comme d'habitude : « traite mes factures », « vérifie mon relevé ».
+- `donnees/a-deposer` du projet Chrome : l'application y prépare les
+  justificatifs d'un trimestre (`preparer_depot_comptable`), que Claude dépose
+  sur le portail du comptable avec le Chrome du NAS. **Vous vérifiez et validez
+  l'envoi** vous-même. L'application n'y remplace que ses propres dossiers
+  « AAAA-Tn ».
+
+Aucun mot de passe de site n'est enregistré, et Claude ne valide jamais un
+paiement ni un envoi à votre place.
+
+### Installation (une fois)
+
+1. Mettre à jour le projet Chrome (tâche « Mettre à jour le projet » de
+   `veille_chrome_nas`) : il crée les deux dossiers et range les
+   téléchargements. Dans le Chrome du NAS, ouvrir `chrome://policy`, cliquer
+   sur **Recharger les règles** et vérifier que `DownloadDirectory` apparaît.
+2. Dans le fichier compose de la gestion locative, sous les autres dossiers
+   partagés, ajouter (guillemets compris) :
+
+   ```yaml
+         - "/volume1/docker/veille_chrome_nas/donnees/chrome/Downloads:/chrome/telechargements:ro"
+         - "/volume1/docker/veille_chrome_nas/donnees/a-deposer:/chrome/a-deposer"
+   ```
+
+3. Relancer la tâche « Gestion locative – Appliquer les réglages » avec
+   `CHROME="/volume1/docker/veille_chrome_nas/donnees"` dans son script (voir
+   plus haut) : il vérifie que les deux dossiers existent avant de recréer le
+   conteneur.
+4. Dans le Chrome du NAS, se connecter une fois à la banque, au fournisseur
+   d'énergie et au portail du comptable : Chrome garde les connexions.
+
 ## Archives du NAS : ce que l'application a le droit de faire
 
 Le dossier de vos biens est **partagé avec l'application** (voir l'installation
@@ -222,6 +269,7 @@ Sans SSH :
    COMPOSE=docker-compose.synology.yml                 # <- nom du fichier compose
    ARCHIVES="/volume1/CHEMIN/DE/VOS/ARCHIVES"          # <- même chemin que dans le fichier
    SAUVEGARDES=""                                      # <- chemin des sauvegardes (vide si pas encore ajouté)
+   CHROME=""                                           # <- /volume1/docker/veille_chrome_nas/donnees (vide si non utilisé)
    J=/volume1/docker/gestion-locative/journal-compose.txt
    cd /volume1/docker/gestion-locative || exit 1
    {
@@ -231,6 +279,9 @@ Sans SSH :
      fi
      if [ -n "$SAUVEGARDES" ] && [ ! -d "$SAUVEGARDES" ]; then
        echo "ARRET : dossier des sauvegardes introuvable, rien n'a ete change."; exit 1
+     fi
+     if [ -n "$CHROME" ] && { [ ! -d "$CHROME/chrome/Downloads" ] || [ ! -d "$CHROME/a-deposer" ]; }; then
+       echo "ARRET : dossiers du Chrome du NAS introuvables (mettre a jour veille_chrome_nas d'abord), rien n'a ete change."; exit 1
      fi
      if ! docker compose -p gestion-locative -f "$COMPOSE" config -q; then
        echo "ARRET : erreur dans $COMPOSE, rien n'a ete change."; exit 1
