@@ -1,6 +1,16 @@
 {% load app_filters %}
 
 <div class="p-5 space-y-6">
+    {% if alertes_tarifs %}
+    <div class="bg-yellow-50 border border-yellow-300 rounded-lg p-4">
+        <p class="text-sm font-semibold text-yellow-800 mb-1">Tarifications a completer</p>
+        <ul class="text-sm text-yellow-800 list-disc pl-5 space-y-0.5">
+            {% for alerte in alertes_tarifs %}<li>{{ alerte }}</li>{% endfor %}
+        </ul>
+        <p class="text-xs text-yellow-700 mt-2">Sans tarification, quittances et regularisations ne peuvent pas etre calculees pour ces dates.</p>
+    </div>
+    {% endif %}
+
     <!-- Infos du bail -->
     <div>
         <h3 class="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-3">Details du bail</h3>
@@ -122,6 +132,10 @@
                     <p>Charges : {{ t.charges|euro }} | Taxes : {{ t.taxes|euro }}</p>
                     {% if t.reason %}<p class="text-gray-400">{{ t.reason }}</p>{% endif %}
                 </div>
+                <div class="mt-2 flex gap-3">
+                    <button hx-get="{% url 'app_tarification_edit' pk=t.pk %}" hx-target="#modal-content" hx-swap="innerHTML" class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
+                    <button hx-get="{% url 'app_tarification_delete' pk=t.pk %}" hx-target="#modal-content" hx-swap="innerHTML" class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+                </div>
             </div>
             {% endfor %}
         </div>
@@ -138,6 +152,7 @@
                         <th class="text-right py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Taxes</th>
                         <th class="text-left py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Indice</th>
                         <th class="text-left py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Motif</th>
+                        <th class="py-2 px-3"></th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100">
@@ -150,6 +165,10 @@
                         <td class="py-2 px-3 text-sm text-right text-gray-600">{{ t.taxes|euro }}</td>
                         <td class="py-2 px-3 text-sm text-gray-600">{% if t.indice_reference %}{{ t.indice_reference }} ({{ t.trimestre_reference }}){% else %}-{% endif %}</td>
                         <td class="py-2 px-3 text-sm text-gray-500">{{ t.reason|default:"-" }}</td>
+                        <td class="py-2 px-3 text-right whitespace-nowrap">
+                            <button hx-get="{% url 'app_tarification_edit' pk=t.pk %}" hx-target="#modal-content" hx-swap="innerHTML" class="text-sm text-blue-500 hover:text-blue-700 mr-2">Modifier</button>
+                            <button hx-get="{% url 'app_tarification_delete' pk=t.pk %}" hx-target="#modal-content" hx-swap="innerHTML" class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+                        </td>
                     </tr>
                     {% endfor %}
                 </tbody>

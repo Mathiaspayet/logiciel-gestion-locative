@@ -43,6 +43,7 @@
                     </div>
                     <div class="flex items-center gap-2">
                         <span class="text-sm text-gray-500">{{ credit.get_type_credit_display }}</span>
+                        <a href="{% url 'app_credit_detail' pk=credit.pk %}" class="text-sm text-blue-500 hover:text-blue-700">Echeancier</a>
                         <button hx-get="{% url 'app_credit_edit' pk=credit.pk %}"
                                 hx-target="#modal-content" hx-swap="innerHTML"
                                 class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
@@ -159,6 +160,88 @@
         </div>
         {% else %}
         <p class="text-sm text-gray-500 py-4 text-center">Aucune depense enregistree.</p>
+        {% endif %}
+    </div>
+
+    <!-- Charges fiscales deductibles -->
+    <div>
+        <div class="flex items-center justify-between mb-3">
+            <div>
+                <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">Charges fiscales deductibles</h3>
+                <p class="text-xs text-gray-500">Taxe fonciere, assurance PNO, travaux... reprises dans le
+                    <a href="{% url 'app_bilan_fiscal' pk=immeuble.pk %}" class="text-blue-600 hover:text-blue-800">bilan fiscal</a>.
+                    Les interets et l'assurance de pret sont calcules depuis les credits.</p>
+            </div>
+            <button hx-get="{% url 'app_charge_fiscale_create' immeuble_pk=immeuble.pk %}"
+                    hx-target="#modal-content" hx-swap="innerHTML"
+                    class="shrink-0 inline-flex items-center px-3 py-1.5 text-sm text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors">
+                <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
+                Nouvelle charge
+            </button>
+        </div>
+        {% if charges_fiscales %}
+        <div class="space-y-2">
+            {% for charge in charges_fiscales %}
+            <div class="border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <p class="text-sm font-medium text-gray-900">{{ charge.annee }} - {{ charge.get_type_charge_display }}</p>
+                    <p class="text-xs text-gray-500">{{ charge.libelle|default:"" }}
+                        {% if charge.justificatif %}<a href="{{ charge.justificatif.url }}" target="_blank" rel="noopener" class="text-blue-600 hover:text-blue-800">Justificatif</a>{% endif %}
+                    </p>
+                </div>
+                <div class="flex items-center gap-3">
+                    <span class="text-sm font-semibold text-gray-900">{{ charge.montant|euro }}</span>
+                    <button hx-get="{% url 'app_charge_fiscale_edit' pk=charge.pk %}"
+                            hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
+                    <button hx-get="{% url 'app_charge_fiscale_delete' pk=charge.pk %}"
+                            hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-sm text-gray-500 py-4 text-center">Aucune charge fiscale saisie.</p>
+        {% endif %}
+    </div>
+
+    <!-- Amortissements -->
+    <div>
+        <div class="flex items-center justify-between mb-3">
+            <div>
+                <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">Amortissements (LMNP)</h3>
+                <p class="text-xs text-gray-500">Suivi indicatif : ils ne sont pas encore deduits dans le bilan fiscal.</p>
+            </div>
+            <button hx-get="{% url 'app_amortissement_create' immeuble_pk=immeuble.pk %}"
+                    hx-target="#modal-content" hx-swap="innerHTML"
+                    class="shrink-0 inline-flex items-center px-3 py-1.5 text-sm text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors">
+                <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
+                Nouvel amortissement
+            </button>
+        </div>
+        {% if amortissements %}
+        <div class="space-y-2">
+            {% for item in amortissements %}
+            <div class="border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <p class="text-sm font-medium text-gray-900">{{ item.objet.libelle }} <span class="text-xs text-gray-500">({{ item.objet.get_type_bien_display }})</span></p>
+                    <p class="text-xs text-gray-500">{{ item.objet.valeur_origine|euro }} sur {{ item.objet.duree_amortissement }} ans depuis le {{ item.objet.date_mise_service|date:"d/m/Y" }}
+                        - dotation {{ item.dotation|euro }}/an - valeur nette {{ item.vnc|euro }}</p>
+                </div>
+                <div class="flex items-center gap-3">
+                    <button hx-get="{% url 'app_amortissement_edit' pk=item.objet.pk %}"
+                            hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
+                    <button hx-get="{% url 'app_amortissement_delete' pk=item.objet.pk %}"
+                            hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-sm text-gray-500 py-4 text-center">Aucun amortissement.</p>
         {% endif %}
     </div>
 

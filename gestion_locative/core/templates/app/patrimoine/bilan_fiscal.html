@@ -149,7 +149,9 @@
             <div class="space-y-1">
                 {% for charge in charges_list %}
                 <div class="flex items-center justify-between py-1.5 px-3 rounded-lg hover:bg-gray-50">
-                    <span class="text-sm text-gray-700">{{ charge.libelle }}</span>
+                    <span class="text-sm text-gray-700">{{ charge.libelle }}
+                        {% if charge.justificatif %}<a href="{{ charge.justificatif }}" target="_blank" rel="noopener" class="ml-2 text-xs text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}
+                    </span>
                     <span class="text-sm font-medium text-gray-900">{{ charge.montant|euro }}</span>
                 </div>
                 {% endfor %}
@@ -164,6 +166,11 @@
     </div>
 </div>
 {% endif %}
+
+<p class="mb-6 text-sm text-gray-500">
+    Une charge manque (taxe fonciere, assurance PNO, travaux...) ?
+    <a href="{% url 'app_immeuble_detail' pk=immeuble.pk %}?tab=finances" class="text-blue-600 hover:text-blue-800">Saisissez-la dans l'onglet Finances de l'immeuble</a>.
+</p>
 
 <!-- Recapitulatif declaration 2044 -->
 <div class="bg-white rounded-xl shadow-sm border border-gray-200 mb-6">

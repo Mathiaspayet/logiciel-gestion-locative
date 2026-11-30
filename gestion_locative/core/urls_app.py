@@ -5,6 +5,7 @@ urlpatterns = [
     # Auth
     path('login/', views_app.login_view, name='app_login'),
     path('logout/', views_app.logout_view, name='app_logout'),
+    path('compte/mot-de-passe/', views_app.MotDePasseView.as_view(), name='app_mot_de_passe'),
 
     # Dashboard
     path('', views_app.dashboard_view, name='app_dashboard'),
@@ -33,9 +34,12 @@ urlpatterns = [
     # Baux - CRUD
     path('locaux/<int:local_pk>/baux/creer/', views_app.bail_create_view, name='app_bail_create'),
     path('baux/<int:pk>/modifier/', views_app.bail_edit_view, name='app_bail_edit'),
+    path('baux/<int:pk>/supprimer/', views_app.bail_delete_view, name='app_bail_delete'),
 
     # Tarifications - CRUD
     path('baux/<int:bail_pk>/tarifications/creer/', views_app.tarification_create_view, name='app_tarification_create'),
+    path('tarifications/<int:pk>/modifier/', views_app.tarification_edit_view, name='app_tarification_edit'),
+    path('tarifications/<int:pk>/supprimer/', views_app.tarification_delete_view, name='app_tarification_delete'),
 
     # Occupants - CRUD
     path('baux/<int:bail_pk>/occupants/creer/', views_app.occupant_create_view, name='app_occupant_create'),
@@ -44,11 +48,15 @@ urlpatterns = [
 
     # Estimations - CRUD
     path('immeubles/<int:immeuble_pk>/estimations/creer/', views_app.estimation_create_view, name='app_estimation_create'),
+    path('estimations/<int:pk>/modifier/', views_app.estimation_edit_view, name='app_estimation_edit'),
     path('estimations/<int:pk>/supprimer/', views_app.estimation_delete_view, name='app_estimation_delete'),
 
     # Credits - CRUD
     path('immeubles/<int:immeuble_pk>/credits/creer/', views_app.credit_create_view, name='app_credit_create'),
+    path('credits/<int:pk>/', views_app.credit_detail_view, name='app_credit_detail'),
     path('credits/<int:pk>/modifier/', views_app.credit_edit_view, name='app_credit_edit'),
+    path('credits/<int:pk>/echeances/payer-passees/', views_app.credit_payer_echeances_passees_view, name='app_credit_payer_passees'),
+    path('echeances/<int:pk>/basculer/', views_app.echeance_basculer_view, name='app_echeance_basculer'),
     path('credits/<int:pk>/supprimer/', views_app.credit_delete_view, name='app_credit_delete'),
 
     # Depenses - CRUD
@@ -81,6 +89,30 @@ urlpatterns = [
     path('baux/<int:bail_pk>/ajustements/creer/', views_app.ajustement_create_view, name='app_ajustement_create'),
     path('ajustements/<int:pk>/modifier/', views_app.ajustement_edit_view, name='app_ajustement_edit'),
     path('ajustements/<int:pk>/supprimer/', views_app.ajustement_delete_view, name='app_ajustement_delete'),
+
+    # Proprietaires
+    path('proprietaires/', views_app.proprietaires_view, name='app_proprietaires'),
+    path('proprietaires/creer/', views_app.proprietaire_create_view, name='app_proprietaire_create'),
+    path('proprietaires/<int:pk>/modifier/', views_app.proprietaire_edit_view, name='app_proprietaire_edit'),
+    path('proprietaires/<int:pk>/supprimer/', views_app.proprietaire_delete_view, name='app_proprietaire_delete'),
+
+    # Charges fiscales (deductibles, avec justificatif)
+    path('immeubles/<int:immeuble_pk>/charges-fiscales/creer/', views_app.charge_fiscale_create_view, name='app_charge_fiscale_create'),
+    path('charges-fiscales/<int:pk>/modifier/', views_app.charge_fiscale_edit_view, name='app_charge_fiscale_edit'),
+    path('charges-fiscales/<int:pk>/supprimer/', views_app.charge_fiscale_delete_view, name='app_charge_fiscale_delete'),
+
+    # Amortissements (LMNP)
+    path('immeubles/<int:immeuble_pk>/amortissements/creer/', views_app.amortissement_create_view, name='app_amortissement_create'),
+    path('amortissements/<int:pk>/modifier/', views_app.amortissement_edit_view, name='app_amortissement_edit'),
+    path('amortissements/<int:pk>/supprimer/', views_app.amortissement_delete_view, name='app_amortissement_delete'),
+
+    # Vacances locatives
+    path('immeubles/<int:immeuble_pk>/vacances/creer/', views_app.vacance_create_view, name='app_vacance_create'),
+    path('vacances/<int:pk>/modifier/', views_app.vacance_edit_view, name='app_vacance_edit'),
+    path('vacances/<int:pk>/supprimer/', views_app.vacance_delete_view, name='app_vacance_delete'),
+
+    # Quittances du mois d'un immeuble (ZIP)
+    path('immeubles/<int:pk>/quittances-zip/', views_app.quittances_zip_view, name='app_quittances_zip'),
 
     # Patrimoine
     path('patrimoine/', views_app.patrimoine_dashboard_view, name='app_patrimoine'),

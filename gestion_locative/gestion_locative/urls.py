@@ -1,5 +1,4 @@
 from django.conf import settings
-from django.contrib import admin
 from django.contrib.auth.decorators import login_required
 from django.urls import path, include, re_path
 from django.views.generic import RedirectView
@@ -7,7 +6,6 @@ from django.views.static import serve
 
 urlpatterns = [
     path('', RedirectView.as_view(url='/app/', permanent=False)),
-    path('admin/', admin.site.urls),
     path('api/', include('core.urls')),
     path('app/', include('core.urls_app')),
     # Les justificatifs fiscaux sont des documents prives : ils ne sont servis

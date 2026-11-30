@@ -1,0 +1,58 @@
+{% extends "app/base.html" %}
+
+{% block title %}Proprietaires - Gestion Locative{% endblock %}
+{% block page_title %}Proprietaires{% endblock %}
+
+{% block header_actions %}
+<div class="ml-auto">
+    <button hx-get="{% url 'app_proprietaire_create' %}"
+            hx-target="#modal-content" hx-swap="innerHTML"
+            class="inline-flex items-center px-3 py-1.5 text-sm text-white bg-blue-600 rounded-lg hover:bg-blue-700">
+        <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
+        Nouveau proprietaire
+    </button>
+</div>
+{% endblock %}
+
+{% block content %}
+<p class="mb-4 text-sm text-gray-500">
+    Le proprietaire (bailleur) est imprime sur les quittances, avis d'echeance et courriers.
+    Rattachez-le a un immeuble depuis le bouton « Modifier » de l'immeuble.
+</p>
+
+{% if proprietaires %}
+<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    {% for proprio in proprietaires %}
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+        <div class="flex items-start justify-between">
+            <div>
+                <p class="font-semibold text-gray-900">{{ proprio.nom }}</p>
+                <p class="text-xs text-gray-500">{{ proprio.get_type_proprietaire_display }}</p>
+            </div>
+            <div class="flex items-center gap-3">
+                <button hx-get="{% url 'app_proprietaire_edit' pk=proprio.pk %}"
+                        hx-target="#modal-content" hx-swap="innerHTML"
+                        class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
+                <button hx-get="{% url 'app_proprietaire_delete' pk=proprio.pk %}"
+                        hx-target="#modal-content" hx-swap="innerHTML"
+                        class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+            </div>
+        </div>
+        <p class="mt-3 text-sm text-gray-600 whitespace-pre-line">{{ proprio.adresse }}
+{{ proprio.code_postal }} {{ proprio.ville }}</p>
+        <div class="mt-3 pt-3 border-t border-gray-100 text-sm">
+            {% for immeuble in proprio.immeubles.all %}
+            <a href="{% url 'app_immeuble_detail' pk=immeuble.pk %}" class="inline-block mr-3 text-blue-600 hover:text-blue-800">{{ immeuble.nom }}</a>
+            {% empty %}
+            <span class="text-gray-400">Aucun immeuble rattache</span>
+            {% endfor %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="bg-white rounded-xl border border-gray-200 p-8 text-center text-gray-500">
+    Aucun proprietaire enregistre.
+</div>
+{% endif %}
+{% endblock %}

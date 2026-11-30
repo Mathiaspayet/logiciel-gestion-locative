@@ -1,5 +1,48 @@
 # Changelog - Gestion Locative
 
+## [2026-11-30] - Suppression de l'ancienne interface d'administration
+
+Toute la gestion se fait désormais dans `/app/`. La suite passe à 80 tests.
+
+### Étape 1 — Doublons supprimés
+- Les indicateurs qui n'existaient que dans l'ancien tableau de bord immeuble
+  sont repris dans l'onglet Général : surface totale, loyer HC au m², prix
+  d'achat et valeur au m², ratio d'endettement, multiplicateur.
+- Supprimés : `/api/patrimoine/dashboard/`, `/api/patrimoine/immeuble/<id>/`,
+  `/api/fiscal/immeuble/<id>/` (doublons de `/app/patrimoine/` et du bilan fiscal).
+- Libellé corrigé : le prix d'achat est « hors frais ».
+
+### Étape 2 — Écrans repris dans `/app/`
+- **Propriétaires** (menu latéral) : liste, création, modification, suppression.
+- **Charges fiscales** (onglet Finances) avec justificatif PDF/JPG/PNG
+  (10 Mo max), visibles dans le bilan fiscal ; le fichier est effacé avec la charge.
+- **Amortissements** (onglet Finances) et **vacances locatives** (onglet Locaux).
+- **Tarifications** : modification et suppression ; alerte sur la fiche du bail
+  quand des jours ne sont couverts par aucune tarification.
+- **Bail** : suppression. **Estimation** : modification.
+- **Échéancier d'un crédit** : suivi des échéances payées.
+- **Quittances du mois en ZIP** pour tout un immeuble (onglet Locaux).
+- **Mot de passe** : changement depuis le bas du menu latéral.
+
+### Correction trouvée pendant les vérifications
+- **Dates vides dans les fenêtres de modification** (bug antérieur) : Django
+  écrivait la date au format français (JJ/MM/AAAA) dans des champs « date » qui
+  n'acceptent que AAAA-MM-JJ. La date s'affichait vide et le navigateur refusait
+  d'envoyer le formulaire (modifier un bail, un crédit, une dépense...). Corrigé
+  pour tous les formulaires ; les dates par défaut (aujourd'hui) s'affichent aussi.
+- Déclaration d'une vacance : le local est présélectionné quand l'immeuble n'en a qu'un.
+
+### Étape 3 — Admin supprimée
+- `/admin/` n'existe plus (page 404) ; Jazzmin est retiré des dépendances.
+  Bénéfice sécurité : la page de connexion de l'admin n'avait pas de limite de
+  tentatives, contrairement à `/app/login/`.
+- Les pages de génération PDF (`/api/...`) demandent une connexion à l'application.
+- Les données ne changent pas (aucune migration).
+- Comptes utilisateurs : le compte initial est toujours créé au démarrage
+  (`DJANGO_SUPERUSER_*` dans `.env`). Pour un autre compte ou un mot de passe
+  oublié : `docker exec -it gestion_locative python manage.py createsuperuser`
+  ou `... python manage.py changepassword <identifiant>`.
+
 ## [2026-11-30] - Corrections de la revue complète
 
 Chaque correction est verrouillée par un test (`core/tests.py`, références R-xx).

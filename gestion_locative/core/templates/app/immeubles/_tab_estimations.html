@@ -29,6 +29,10 @@
                 <p class="mt-1">{{ est.notes }}</p>
                 {% endif %}
             </div>
+            <div class="mt-2 flex gap-3">
+                <button hx-get="{% url 'app_estimation_edit' pk=est.pk %}" hx-target="#modal-content" hx-swap="innerHTML" class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
+                <button hx-get="{% url 'app_estimation_delete' pk=est.pk %}" hx-target="#modal-content" hx-swap="innerHTML" class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+            </div>
         </div>
         {% endfor %}
     </div>
@@ -56,7 +60,8 @@
                         </span>
                     </td>
                     <td class="py-3 px-3 text-sm text-gray-600">{{ est.notes|default:"-" }}</td>
-                    <td class="py-3 px-3 text-right">
+                    <td class="py-3 px-3 text-right whitespace-nowrap">
+                        <button hx-get="{% url 'app_estimation_edit' pk=est.pk %}" hx-target="#modal-content" hx-swap="innerHTML" class="text-sm text-blue-500 hover:text-blue-700 mr-2">Modifier</button>
                         <button hx-get="{% url 'app_estimation_delete' pk=est.pk %}"
                                 hx-target="#modal-content" hx-swap="innerHTML"
                                 class="text-sm text-red-400 hover:text-red-600">Suppr.</button>

@@ -22,8 +22,8 @@ DJANGO_DEBUG=True python manage.py createsuperuser
 DJANGO_DEBUG=True python manage.py runserver
 ```
 
-L'interface est alors accessible sur `http://127.0.0.1:8000/app/` (nouvelle interface)
-ou `http://127.0.0.1:8000/admin/` (admin Django legacy).
+L'interface est alors accessible sur `http://127.0.0.1:8000/app/`. (L'ancienne
+interface d'administration `/admin/` a été supprimée : tout se fait dans `/app/`.)
 
 En production, définissez `DJANGO_SECRET_KEY` dans le `.env` : sans elle,
 l'application démarre avec la clé de repli du dépôt, qui est publique — les
@@ -78,7 +78,6 @@ DJANGO_DEBUG=True python manage.py test core
 *   **Base de données :** SQLite (production) / PostgreSQL compatible
 *   **PDF :** ReportLab
 *   **Interface custom :** Django Templates + HTMX + Tailwind CSS + Chart.js (accessible sur `/app/`)
-*   **Admin legacy :** Django Admin avec Jazzmin (accessible sur `/admin/`)
 
 ### Modèles Principaux
 
@@ -183,7 +182,7 @@ python manage.py migrate core 0013
 - ✅ Formulaire rapide d'ajout de depense optimise mobile
 - ✅ Page de connexion custom + sidebar responsive
 - ✅ 88 routes, 20 templates, 14 formulaires
-- ✅ Coexistence avec l'admin Django legacy (/admin/)
+- ✅ Coexistence avec l'admin Django legacy (/admin/) — supprimée en novembre 2026, voir CHANGELOG
 
 ### Version 2.1 (Février 2026)
 - ✅ Dashboard Patrimoine avec graphiques et projection 10 ans

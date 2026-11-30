@@ -854,3 +854,71 @@ class PDFGenerator:
 
         logger.info(f"Révision loyer générée : {len(pdf_content)} bytes, nouveau_loyer={nouveau_loyer}")
         return pdf_content
+
+
+def generer_zip_quittances(immeuble, debut_mois):
+    """
+    Quittances d'un mois pour tous les baux d'un immeuble, dans une archive ZIP.
+
+    - Bail mensuel : une quittance s'il couvre au moins un jour du mois.
+    - Bail trimestriel : seulement si un trimestre du bail commence ce mois-là
+      (les trimestres partent du mois d'entrée du locataire).
+    - Un bail désactivé sans date de sortie (bail annulé) est ignoré.
+    Les baux qui ne peuvent pas être quittancés (tarif manquant...) sont listés
+    dans ERREURS.txt au lieu de bloquer les autres.
+
+    Args:
+        immeuble: Immeuble (idéalement avec prefetch locaux__baux__tarifications)
+        debut_mois (date): un jour quelconque du mois voulu
+
+    Returns:
+        tuple: (contenu du zip en bytes, nombre de quittances, liste d'erreurs)
+    """
+    import re
+    import zipfile
+    from io import BytesIO
+    from .exceptions import InvalidPeriodError, TarificationNotFoundError
+
+    debut_mois = debut_mois.replace(day=1)
+    fin_mois = debut_mois.replace(day=calendar.monthrange(debut_mois.year, debut_mois.month)[1])
+
+    def nom_sur(texte):
+        return re.sub(r'[^A-Za-z0-9._-]', '_', str(texte))[:40] or 'Inconnu'
+
+    buffer = BytesIO()
+    nb_quittances = 0
+    erreurs = []
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for local in immeuble.locaux.all():
+            for bail in local.baux.all():
+                couvre_le_mois = bail.date_debut <= fin_mois and (
+                    bail.date_fin is None or bail.date_fin >= debut_mois
+                )
+                annule = not bail.actif and bail.date_fin is None
+                if not couvre_le_mois or annule:
+                    continue
+                if bail.frequence_paiement == 'TRIMESTRIEL':
+                    ecart = (debut_mois.year * 12 + debut_mois.month) - (
+                        bail.date_debut.year * 12 + bail.date_debut.month
+                    )
+                    if ecart % 3:
+                        continue
+                try:
+                    pdf = PDFGenerator(bail).generer_quittance([debut_mois])
+                except (TarificationNotFoundError, InvalidPeriodError) as erreur:
+                    erreurs.append(f"Porte {local.numero_porte} : {erreur}")
+                    continue
+                locataire = next(
+                    (o for o in bail.occupants.all() if o.role == 'LOCATAIRE'), None
+                )
+                nom = (
+                    f"Quittance_{nom_sur(locataire.nom.upper() if locataire else 'Inconnu')}_"
+                    f"{nom_sur(local.numero_porte)}_{debut_mois.strftime('%Y-%m')}.pdf"
+                )
+                archive.writestr(nom, pdf)
+                nb_quittances += 1
+        if erreurs:
+            archive.writestr('ERREURS.txt', "\n".join(erreurs) + "\n")
+
+    return buffer.getvalue(), nb_quittances, erreurs
+

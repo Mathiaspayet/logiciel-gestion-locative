@@ -381,3 +381,42 @@ class BailCalculator:
             logger.warning(f"Trous détectés dans tarifications de {bail}: {gaps}")
 
         return is_continuous, gaps
+
+    @staticmethod
+    def alertes_tarifications(bail, target_date=None):
+        """
+        Problèmes de tarification à signaler sur la fiche du bail.
+
+        Un jour sans tarification empêche de produire quittance et
+        régularisation pour la période concernée : mieux vaut le voir tout de
+        suite que le découvrir en générant un document.
+
+        Returns:
+            list[str]: messages lisibles (liste vide si tout va bien)
+        """
+        from django.utils import timezone
+        if target_date is None:
+            target_date = timezone.localdate()
+
+        tarifs = sorted(bail.tarifications.all(), key=lambda t: t.date_debut)
+        if not tarifs:
+            return ["Aucune tarification : aucun document ne peut être généré pour ce bail."]
+
+        alertes = []
+        if tarifs[0].date_debut > bail.date_debut:
+            alertes.append(
+                f"Aucune tarification du {bail.date_debut.strftime('%d/%m/%Y')} "
+                f"au {(tarifs[0].date_debut - timedelta(days=1)).strftime('%d/%m/%Y')} "
+                "(début du bail)."
+            )
+        for courant, suivant in zip(tarifs, tarifs[1:]):
+            if courant.date_fin and suivant.date_debut > courant.date_fin + timedelta(days=1):
+                alertes.append(
+                    f"Aucune tarification du "
+                    f"{(courant.date_fin + timedelta(days=1)).strftime('%d/%m/%Y')} au "
+                    f"{(suivant.date_debut - timedelta(days=1)).strftime('%d/%m/%Y')}."
+                )
+        if bail.est_en_cours(target_date) and not bail.get_tarification_at(target_date):
+            alertes.append("Aucune tarification en vigueur aujourd'hui.")
+        return alertes
+
