@@ -13,11 +13,19 @@ charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
 ## Déploiement
 - Push sur `master` → GitHub Actions : tests, puis image
   `ghcr.io/mathiaspayet/logiciel-gestion-locative:latest` → **Watchtower**
-  (le seul du NAS, installé par ce projet) la déploie en ~5 min.
+  la déploie en ~5 min. Sur le NAS, Watchtower tourne dans **son propre projet
+  compose** (pas dans celui-ci) : ne jamais relancer tout le fichier compose de
+  ce projet, seulement le service `gestion-locative`.
 - NAS Synology, **sans SSH** : toute commande passe par le **Planificateur de
-  tâches** (utilisateur root). Le compose est dans
-  `/volume1/docker/gestion-locative/docker-compose.yml` ; un changement de
-  compose demande `docker compose up -d` lancé par une tâche planifiée.
+  tâches** (utilisateur root). Sur le NAS, le fichier compose s'appelle
+  `/volume1/docker/gestion-locative/docker-compose.synology.yml`. Commande
+  éprouvée (voir docs/MCP.md, avec ses vérifications préalables) :
+  `docker compose -p gestion-locative -f docker-compose.synology.yml up -d gestion-locative`
+  (`-p` garde le même volume de base de données). Un simple redémarrage ne
+  suffit pas pour un nouveau dossier partagé : le conteneur doit être recréé.
+- La vraie base est dans le volume Docker `gestion-locative_gestion-db`
+  (`/app/data`) ; le `db.sqlite3` du dossier du projet sur le NAS est une
+  ancienne copie, non utilisée.
 - Ports déjà pris sur le NAS : 8000 (ce projet), 8010, 8020, 8080, 8081, 8095,
   8100, 3001, 8930.
 

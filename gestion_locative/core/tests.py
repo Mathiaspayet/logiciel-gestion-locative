@@ -1577,3 +1577,36 @@ class McpOutilsTests(McpFixture):
         self.client.post(f'/app/immeubles/{self.immeuble.pk}/modifier/', donnees)
         self.immeuble.refresh_from_db()
         self.assertEqual(self.immeuble.dossier_archives, 'Autre bien')
+
+
+class CheminDesArchivesTests(McpFixture):
+    """Le dossier d'un bien peut être donné par son chemin complet (NAS ou Windows)."""
+
+    def test_chemin_complet_du_nas_ou_de_windows(self):
+        from core import archives
+        nom_racine = self.archives.name
+        for saisie in (
+            f"/volume1/Partage/{nom_racine}/Residence A/Factures",
+            f"volume1/Partage/{nom_racine}/Residence A/Factures/",
+            f"Z:\\{nom_racine}\\Residence A\\Factures",
+            "Residence A/Factures",
+        ):
+            self.assertEqual(archives.verifier_dossier_ecriture(saisie), "Residence A/Factures", saisie)
+
+    def test_dossier_introuvable_indique_les_dossiers_disponibles(self):
+        from core import archives
+        with self.assertRaises(archives.ErreurArchives) as erreur:
+            archives.verifier_dossier_ecriture("/volume1/Partage/Inexistant/Ailleurs")
+        self.assertIn("Residence A", str(erreur.exception))
+        with self.assertRaises(archives.ErreurArchives):
+            archives.verifier_dossier_ecriture("Residence A/../../etc")
+
+    def test_depuis_la_fiche_immeuble(self):
+        self.client.force_login(self.user)
+        self.client.post(f'/app/immeubles/{self.immeuble.pk}/modifier/', {
+            'nom': self.immeuble.nom, 'adresse': 'a', 'ville': 'Lyon', 'code_postal': '69001',
+            'regime_fiscal': 'REVENUS_FONCIERS',
+            'dossier_archives': f"/volume1/Partage/{self.archives.name}/Residence A/Factures",
+        })
+        self.immeuble.refresh_from_db()
+        self.assertEqual(self.immeuble.dossier_archives, "Residence A/Factures")

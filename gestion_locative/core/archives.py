@@ -134,10 +134,40 @@ def verifier_dossier_ecriture(relatif):
         raise ErreurArchives(
             "Choisissez un sous-dossier propre au bien : l'écriture à la racine des archives n'est pas permise."
         )
-    dossier = chemin_reel(relatif)
-    if not dossier.is_dir():
-        raise ErreurArchives(f"Le dossier « {relatif} » n'existe pas dans les archives.")
-    return relatif_depuis(dossier)
+    trouve = retrouver_dossier(relatif)
+    if trouve is None:
+        racine_visible = ", ".join(d['nom'] for d in lister('')['dossiers'][:15]) or "aucun"
+        raise ErreurArchives(
+            f"Le dossier « {relatif} » n'existe pas dans les archives. Indiquez le chemin à partir du "
+            f"dossier partagé (dossiers disponibles à sa racine : {racine_visible})."
+        )
+    if not trouve:
+        raise ErreurArchives(
+            "Choisissez un sous-dossier propre au bien : l'écriture à la racine des archives n'est pas permise."
+        )
+    return trouve
+
+
+def retrouver_dossier(relatif):
+    """Retrouve un dossier des archives, même à partir d'un chemin complet.
+
+    On accepte le chemin vu depuis le NAS ou Windows, par exemple
+    « /volume1/Partage/Archives/Bien A/Factures » ou « Z:\\Bien A\\Factures » :
+    on retire un à un les premiers éléments jusqu'à tomber sur un dossier
+    existant des archives (« Bien A/Factures »). Le chemin le plus long est
+    essayé en premier, pour garder le dossier le plus précis.
+
+    Renvoie le chemin relatif ('' pour la racine), ou None si rien ne correspond.
+    """
+    parties = normaliser(relatif).split('/') if normaliser(relatif) else []
+    for debut in range(len(parties)):
+        # chemin_reel refuse net un chemin qui sortirait des archives (lien
+        # symbolique) : on n'essaie pas alors un dossier plus court, qui ne
+        # serait peut-être pas celui voulu.
+        dossier = chemin_reel('/'.join(parties[debut:]))
+        if dossier.is_dir():
+            return relatif_depuis(dossier)
+    return None
 
 
 _CARACTERES_INTERDITS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
