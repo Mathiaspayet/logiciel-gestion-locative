@@ -48,6 +48,9 @@ INSTRUCTIONS = (
     "E-mails : l'application envoie elle-même les quittances automatiques (case du bail, "
     "regler_quittance_automatique) et un récapitulatif hebdomadaire des alertes ; envoyer_quittance "
     "envoie une quittance au locataire après accord explicite ; lister_envois montre le journal. "
+    "Comptable : « prépare le point TVA du trimestre » = preparer_point_comptable (ZIP des justificatifs à "
+    "déposer sur le portail du cabinet + brouillon d'e-mail à créer dans Gmail, jamais envoyé par Claude), "
+    "puis noter_point_comptable quand la personne l'a envoyé. "
     "Annoncer clairement chaque document produit et chaque modification faite."
 )
 

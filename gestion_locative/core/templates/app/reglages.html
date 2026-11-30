@@ -75,7 +75,7 @@
         <form method="post" class="space-y-4 mb-4">{% csrf_token %}
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {% for champ in form_email %}
-                {% if champ.name in "email_adresse email_nom_expediteur mot_de_passe envois_heure quittances_jour rappels_jour" %}
+                {% if champ.name in "email_adresse email_nom_expediteur mot_de_passe envois_heure quittances_jour rappels_jour comptable_email comptable_nom" %}
                 <div>
                     <label for="{{ champ.id_for_label }}" class="block text-xs text-gray-500 mb-1">{{ champ.label }}</label>
                     {{ champ }}

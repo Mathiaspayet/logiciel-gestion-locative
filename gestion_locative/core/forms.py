@@ -246,7 +246,7 @@ class DepenseForm(forms.ModelForm):
     class Meta:
         model = Depense
         fields = ['immeuble', 'libelle', 'montant', 'date', 'cle_repartition', 'date_debut', 'date_fin',
-                  'justificatif']
+                  'justificatif', 'payee_compte_perso']
         widgets = {
             'montant': forms.NumberInput(attrs={'step': '0.01'}),
             'date': forms.DateInput(attrs={'type': 'date'}),
@@ -386,7 +386,7 @@ class ProprietaireForm(forms.ModelForm):
 class ChargeFiscaleForm(forms.ModelForm):
     class Meta:
         model = ChargeFiscale
-        fields = ['immeuble', 'annee', 'type_charge', 'montant', 'libelle', 'justificatif']
+        fields = ['immeuble', 'annee', 'type_charge', 'montant', 'libelle', 'justificatif', 'payee_compte_perso']
         widgets = {
             'montant': forms.NumberInput(attrs={'step': '0.01'}),
             'justificatif': forms.ClearableFileInput(
@@ -492,7 +492,7 @@ class ReglagesEmailForm(forms.ModelForm):
         model = Reglages
         fields = ['email_adresse', 'email_nom_expediteur', 'email_serveur', 'email_port', 'envois_heure',
                   'quittances_jour', 'quittances_copie', 'quittances_archiver', 'quittances_message',
-                  'rappels_actifs', 'rappels_jour']
+                  'rappels_actifs', 'rappels_jour', 'comptable_email', 'comptable_nom']
         widgets = {
             'envois_heure': forms.TimeInput(attrs={'type': 'time'}, format='%H:%M'),
             'quittances_message': forms.Textarea(attrs={'rows': 7}),

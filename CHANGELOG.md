@@ -1,5 +1,21 @@
 # Changelog - Gestion Locative
 
+## [2026-11-30] - Point trimestriel au comptable
+
+- **Mention « payée par compte perso »** sur les dépenses et charges fiscales
+  (formulaires, classement par Claude, mémoire du fournisseur) ; la vérification
+  du relevé en tient compte.
+- `core/comptable.py` + outil `preparer_point_comptable` : documents du
+  trimestre (factures classées, relevés, saisies à la main), loyers soumis à TVA
+  (HT, TVA, TTC), nouveaux loyers, régularisations, brouillon d'e-mail sur le
+  modèle habituel, lien vers un **ZIP** des justificatifs et des avis
+  d'échéance (connexion exigée, lien signé 7 jours).
+- Outil `noter_point_comptable` et **rappel** dans les 45 jours qui suivent la
+  fin d'un trimestre, jusqu'à l'envoi.
+- Adresse du comptable dans Réglages ; date et montant des pièces classées
+  (rangement par trimestre). Migration 0023.
+- 2 tests (123 au total).
+
 ## [2026-11-30] - Quittances automatiques et rappels par e-mail
 
 - **Envoi depuis Gmail** (`core/envois.py`), réglé dans la page Réglages :
