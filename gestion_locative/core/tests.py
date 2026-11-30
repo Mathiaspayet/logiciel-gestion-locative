@@ -1373,6 +1373,7 @@ class McpConnexionTests(McpFixture):
             "lire_patrimoine", "lire_immeuble", "lire_bail", "lire_finances", "lister_alertes",
             "preparer_document", "explorer_archives", "definir_dossier_archives",
             "lister_pieces_a_traiter", "lire_piece", "classer_facture", "ignorer_piece", "memoriser_fournisseur",
+            "operations_attendues", "classer_document",
         })
 
     def test_renouvellement_du_jeton(self):
@@ -1756,7 +1757,8 @@ def pdf_de_facture(texte="Facture EDF 123,45 EUR", pages=1):
     return sortie.getvalue()
 
 
-class FacturesTests(McpFixture):
+class FacturesFixture(McpFixture):
+    """Dossier temporaire pour les fichiers envoyés, et raccourcis d'envoi."""
 
     def setUp(self):
         super().setUp()
@@ -1780,6 +1782,9 @@ class FacturesTests(McpFixture):
     def piece_photo(self):
         self.envoyer(SimpleUploadedFile("IMG_0001.jpg", self.photo, content_type="image/jpeg"))
         return PieceRecue.objects.get(nom_origine="IMG_0001.jpg")
+
+
+class FacturesTests(FacturesFixture):
 
     def test_envoi_depuis_la_page(self):
         self.assertEqual(self.client.get("/app/factures/").status_code, 302)  # connexion exigée
@@ -1989,3 +1994,118 @@ class FacturesTests(McpFixture):
         erreur, resultat = self.memoriser(fournisseur_id=identifiant, supprimer=True)
         self.assertFalse(erreur, resultat)
         self.assertFalse(Fournisseur.objects.exists())
+
+
+# ─── Vérification d'un relevé bancaire ──────────────────────────────────────
+
+from core.models import CreditImmobilier, EcheanceCredit  # noqa: E402,F811
+
+
+RELEVE_CSV = (
+    "Date;Libellé;Débit;Crédit\r\n"
+    "03/11/2026;VIR MME MARTIN CLAIRE Loyer réglé;;650,00\r\n"
+    "05/11/2026;PRLV EDF;87,30;\r\n"
+).encode("cp1252")
+
+
+class ReleveBancaireTests(FacturesFixture):
+
+    def releve(self, nom="releve_novembre.csv", contenu=RELEVE_CSV):
+        self.envoyer(SimpleUploadedFile(nom, contenu, content_type="text/csv"))
+        return PieceRecue.objects.get(nom_origine=nom)
+
+    def test_releve_csv_lu_comme_du_texte(self):
+        piece = self.releve()
+        self.assertTrue(piece.est_texte)
+        reponse = self.client.get("/app/factures/")
+        self.assertContains(reponse, "releve_novembre.csv")
+        self.assertNotContains(reponse, f"/app/factures/{piece.pk}/miniature/")
+        self.assertEqual(self.client.get(f"/app/factures/{piece.pk}/miniature/").status_code, 404)
+
+        resultat = self.rpc(self.jeton, "tools/call", {"name": "lire_piece",
+                                                       "arguments": {"piece_id": piece.pk}})["result"]
+        self.assertEqual(len(resultat["content"]), 1)  # pas d'image
+        donnees = json.loads(resultat["content"][0]["text"])
+        self.assertEqual(donnees["piece"]["format"], "csv")
+        self.assertIn("Loyer réglé;;650,00", donnees["texte_csv"])  # encodage Windows décodé
+
+        # PDF : texte seul sur demande
+        self.envoyer(SimpleUploadedFile("releve.pdf", pdf_de_facture("Releve", pages=2),
+                                        content_type="application/pdf"))
+        pdf = PieceRecue.objects.get(nom_origine="releve.pdf")
+        resultat = self.rpc(self.jeton, "tools/call", {"name": "lire_piece", "arguments": {
+            "piece_id": pdf.pk, "avec_images": False}})["result"]
+        self.assertEqual(len(resultat["content"]), 1)
+        self.assertIn("Releve - page 2", json.loads(resultat["content"][0]["text"])["texte_pdf"])
+
+    def test_operations_attendues(self):
+        mois = self.aujourd_hui.replace(day=1)
+        fin_mois = (mois + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+        # Bail trimestriel qui commence en milieu de mois : premier loyer au prorata
+        local2 = Local.objects.create(immeuble=self.immeuble, numero_porte="2", surface_m2=Decimal("60"))
+        entree = mois + timedelta(days=14)
+        bail2 = Bail.objects.create(local=local2, date_debut=entree, frequence_paiement="TRIMESTRIEL")
+        BailTarification.objects.create(bail=bail2, date_debut=entree, loyer_hc=Decimal("900"),
+                                        charges=Decimal("90"))
+        # Bail terminé avant la période : absent
+        local3 = Local.objects.create(immeuble=self.immeuble, numero_porte="3", surface_m2=Decimal("30"))
+        Bail.objects.create(local=local3, date_debut=date(2020, 1, 1), date_fin=date(2021, 1, 1), actif=False)
+        Regularisation.objects.create(bail=self.bail, date_debut=date(2025, 1, 1), date_fin=date(2025, 12, 31),
+                                      montant_reel=Decimal("700"), montant_provisions=Decimal("600"),
+                                      solde=Decimal("100"))
+        Depense.objects.create(immeuble=self.immeuble, date=mois, libelle="EDF", montant=Decimal("87.30"))
+        credit = CreditImmobilier.objects.create(
+            immeuble=self.immeuble, nom_banque="Banque", capital_emprunte=Decimal("100000"),
+            taux_interet=Decimal("2"), duree_mois=240, date_debut=mois - timedelta(days=60))
+        EcheanceCredit.objects.create(credit=credit, date_echeance=mois + timedelta(days=4), numero_echeance=3,
+                                      capital_rembourse=Decimal("350"), interets=Decimal("150"),
+                                      assurance=Decimal("0"), capital_restant_du=Decimal("99000"))
+
+        erreur, attendu = self.outil(self.jeton, "operations_attendues", date_debut=mois.isoformat(),
+                                     date_fin=fin_mois.isoformat())
+        self.assertFalse(erreur, attendu)
+        loyers = {l["porte"]: l for l in attendu["credits_attendus"]["loyers"]}
+        self.assertEqual(set(loyers), {"1", "2"})
+        self.assertEqual(loyers["1"]["montant_attendu"], "650.00")
+        self.assertEqual(loyers["1"]["locataires"][0]["nom"], "Martin")
+        self.assertTrue(loyers["2"]["prorata"])
+        self.assertEqual(loyers["2"]["periode_du"], entree.isoformat())
+        self.assertEqual(attendu["credits_attendus"]["regularisations_non_payees"][0]["solde"], "100.00")
+        self.assertEqual(attendu["debits_attendus"]["echeances_credit"][0]["montant"], "500.00")
+        self.assertEqual(attendu["debits_attendus"]["depenses_enregistrees"][0]["libelle"], "EDF")
+
+        erreur, message = self.outil(self.jeton, "operations_attendues", date_debut="2026-12-01",
+                                     date_fin="2026-11-01")
+        self.assertTrue(erreur)
+        erreur, message = self.outil(self.jeton, "operations_attendues", date_debut="2024-01-01",
+                                     date_fin="2026-01-01")
+        self.assertIn("un an au plus", message)
+
+    def test_classer_document(self):
+        piece = self.releve()
+        # Archivage demandé sans dossier choisi : refusé, la pièce reste à traiter
+        erreur, message = self.outil(self.jeton, "classer_document", piece_id=piece.pk, resume="Vérifié",
+                                     immeuble_id=self.immeuble.pk)
+        self.assertTrue(erreur)
+        piece.refresh_from_db()
+        self.assertEqual(piece.statut, "A_TRAITER")
+
+        self.immeuble.dossier_archives = "Residence A/Factures"
+        self.immeuble.save()
+        erreur, resultat = self.outil(self.jeton, "classer_document", piece_id=piece.pk,
+                                      resume="Relevé de novembre vérifié : loyer reçu",
+                                      immeuble_id=self.immeuble.pk, nom_fichier="2026-11 Releve banque")
+        self.assertFalse(erreur, resultat)
+        self.assertEqual(resultat["archive"]["chemin"], "Residence A/Factures/2026-11 Releve banque.csv")
+        self.assertEqual((self.archives / resultat["archive"]["chemin"]).read_bytes(), RELEVE_CSV)
+        piece.refresh_from_db()
+        self.assertEqual(piece.statut, "TRAITEE")
+        self.assertIn("loyer reçu", piece.resultat)
+
+        erreur, message = self.outil(self.jeton, "classer_document", piece_id=piece.pk, resume="encore")
+        self.assertTrue(erreur)
+
+        # Sans bien : simplement marqué traité
+        autre = self.releve("releve_decembre.csv", RELEVE_CSV + b"10/12/2026;VIR;;650,00\r\n")
+        erreur, resultat = self.outil(self.jeton, "classer_document", piece_id=autre.pk, resume="Rien à signaler")
+        self.assertIsNone(resultat["archive"])

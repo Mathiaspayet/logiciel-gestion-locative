@@ -1072,6 +1072,10 @@ class PieceRecue(models.Model):
     def est_pdf(self):
         return self.fichier.name.lower().endswith('.pdf')
 
+    @property
+    def est_texte(self):
+        return self.fichier.name.lower().endswith('.csv')
+
 
 def fichier_encore_utilise(nom, sauf=None):
     """Le fichier est-il encore utilisé par une pièce, une dépense ou une charge ?

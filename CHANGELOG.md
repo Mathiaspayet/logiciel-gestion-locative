@@ -1,5 +1,17 @@
 # Changelog - Gestion Locative
 
+## [2026-11-30] - Vérification du relevé bancaire par Claude
+
+- Relevé déposé dans la page Factures, en **PDF ou CSV** (export de la banque,
+  encodage Windows accepté).
+- Outil `operations_attendues` : loyers dus sur la période (au prorata, avec
+  les noms des locataires), régularisations non payées, échéances de crédit et
+  dépenses enregistrées, pour que Claude compare avec le relevé. Lecture seule.
+- Outil `classer_document` : marque un document traité (relevé, courrier...)
+  avec un résumé, et en range une copie dans le dossier d'un bien si demandé.
+- `lire_piece` : texte d'un CSV ; `avec_images=false` pour le texte seul d'un PDF.
+- 3 tests (113 au total).
+
 ## [2026-11-30] - Factures photographiées, classées par Claude
 
 - **Page Factures** (téléphone) : prendre une photo ou choisir des PDF ; les

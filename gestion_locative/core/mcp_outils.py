@@ -15,6 +15,7 @@ import contextvars
 import datetime
 import json
 import logging
+import os
 from decimal import Decimal
 from urllib.parse import urlencode
 
@@ -26,7 +27,8 @@ from django.utils import timezone
 from . import archives, documents, pieces
 from .calculators import BailCalculator
 from .models import (
-    Bail, ChargeFiscale, CleRepartition, Depense, Fournisseur, Immeuble, PieceRecue, Regularisation,
+    Bail, ChargeFiscale, CleRepartition, Depense, EcheanceCredit, Fournisseur, Immeuble, PieceRecue,
+    Regularisation,
 )
 from .patrimoine_calculators import (
     FiscaliteCalculator, PatrimoineCalculator, RatiosCalculator, RentabiliteCalculator,
@@ -562,7 +564,7 @@ def _piece_resume(piece):
     resume = {
         "id": piece.pk,
         "nom": piece.nom_origine,
-        "format": "pdf" if piece.est_pdf else "image",
+        "format": "pdf" if piece.est_pdf else "csv" if piece.est_texte else "image",
         "taille_ko": max(1, piece.taille // 1024),
         "recue_le": timezone.localtime(piece.recue_le).strftime('%Y-%m-%d %H:%M'),
         "note": piece.note or None,
@@ -622,14 +624,15 @@ def _valider(objet):
 
 
 @outil(
-    "lister_pieces_a_traiter", "Factures reçues à traiter",
-    "Factures (photos ou PDF) envoyées par la personne depuis la page Factures de l'application, avec "
-    "tout ce qu'il faut pour les classer : la mémoire des fournisseurs (comment leurs factures ont été "
-    "classées jusqu'ici), les immeubles (dossier d'archives, clés de répartition) et les types de charges "
-    "fiscales. Ensuite, pour chaque pièce : lire_piece pour la regarder, puis classer_facture. "
-    "Fournisseur connu et facture semblable aux précédentes : classer comme d'habitude en l'annonçant. "
-    "Sinon (nouveau fournisseur, bien ou montant incertain) : proposer le classement et attendre l'accord. "
-    "statut=traitee ou ignoree pour retrouver ce qui a déjà été fait.",
+    "lister_pieces_a_traiter", "Factures et relevés reçus à traiter",
+    "Pièces (photos, PDF, relevés bancaires en CSV) envoyées par la personne depuis la page Factures de "
+    "l'application, avec tout ce qu'il faut pour les classer : la mémoire des fournisseurs (comment leurs "
+    "factures ont été classées jusqu'ici), les immeubles (dossier d'archives, clés de répartition) et les "
+    "types de charges fiscales. Ensuite, pour chaque pièce : lire_piece pour la regarder, puis "
+    "classer_facture pour une facture, ou, pour un relevé bancaire, operations_attendues puis "
+    "classer_document. Fournisseur connu et facture semblable aux précédentes : classer comme d'habitude "
+    "en l'annonçant. Sinon (nouveau fournisseur, bien ou montant incertain) : proposer le classement et "
+    "attendre l'accord. statut=traitee ou ignoree pour retrouver ce qui a déjà été fait.",
     {"statut": {"type": "string", "enum": list(STATUTS_PIECE)}},
     lecture_seule=True,
 )
@@ -659,15 +662,16 @@ def lister_pieces_a_traiter(utilisateur, statut='a_traiter'):
 
 @outil(
     "lire_piece", "Regarder une facture reçue",
-    "Montre la pièce : l'image de la photo, ou pour un PDF le texte extrait et l'image des pages "
-    "(3 pages à la fois ; « page » pour la suite). Lire le fournisseur, la date, le montant TTC, la "
-    "période couverte et un éventuel n° de client ou de contrat (utile pour reconnaître le bien).",
-    {"piece_id": ENTIER, "page": ENTIER}, requis=("piece_id",), lecture_seule=True,
+    "Montre la pièce : l'image de la photo ; pour un PDF, le texte extrait et l'image des pages "
+    "(3 pages à la fois ; « page » pour la suite ; avec_images=false pour le texte seul, suffisant pour "
+    "un relevé bancaire) ; pour un CSV, son texte. Facture : lire le fournisseur, la date, le montant TTC, "
+    "la période couverte et un éventuel n° de client ou de contrat (utile pour reconnaître le bien).",
+    {"piece_id": ENTIER, "page": ENTIER, "avec_images": BOOLEEN}, requis=("piece_id",), lecture_seule=True,
 )
-def lire_piece(utilisateur, piece_id, page=1):
+def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
     piece = _piece(piece_id)
     try:
-        lecture = pieces.images_pour_claude(piece, page)
+        lecture = pieces.images_pour_claude(piece, page, avec_images=avec_images)
     except pieces.ErreurPiece as e:
         raise ErreurOutil(str(e))
     except FileNotFoundError:
@@ -678,7 +682,7 @@ def lire_piece(utilisateur, piece_id, page=1):
         "pages_montrees": lecture['pages_montrees'],
     }
     if lecture['texte'] is not None:
-        donnees["texte_pdf"] = lecture['texte']
+        donnees["texte_csv" if piece.est_texte else "texte_pdf"] = lecture['texte']
     return AvecImages(donnees, lecture['images'])
 
 
@@ -925,3 +929,134 @@ def memoriser_fournisseur(utilisateur, fournisseur_id=None, nom=None, immeuble_i
     _valider(memoire)
     memoire.save()
     return {"fournisseur": _fournisseur_resume(memoire)}
+
+
+
+# --------------------------------------------------------------------------- relevé bancaire
+
+def _periodes_de_loyer(bail, debut, fin):
+    """Débuts des périodes de paiement du bail (mois ou trimestres comptés depuis
+    son entrée) qui touchent l'intervalle [debut, fin]."""
+    from dateutil.relativedelta import relativedelta
+
+    pas = relativedelta(months=3 if bail.frequence_paiement == 'TRIMESTRIEL' else 1)
+    periode = datetime.date(bail.date_debut.year, bail.date_debut.month, 1)
+    while periode <= fin:
+        if BailCalculator.fin_periode_paiement(bail, periode) >= debut:
+            yield periode
+        periode += pas
+
+
+@outil(
+    "operations_attendues", "Ce qui devrait figurer sur le relevé bancaire",
+    "Pour vérifier un relevé bancaire (lire_piece) sur la période date_debut → date_fin (un an au plus). "
+    "Crédits attendus : une échéance par période de loyer qui touche l'intervalle (montant charges "
+    "comprises, au prorata en cas d'entrée, de sortie ou de révision), avec les noms des locataires pour "
+    "reconnaître les virements ; régularisations de charges non marquées payées (solde positif = dû par "
+    "le locataire, négatif = à lui rendre). Débits attendus : échéances de crédit et dépenses "
+    "enregistrées. Un loyer peut arriver en plusieurs virements (part CAF/APL + locataire) ou juste "
+    "avant/après la période (relevé voisin). Comparer et dire clairement : reçu, manquant, écart de "
+    "montant, opérations du relevé qui ne correspondent à rien. Ne modifie rien.",
+    {"date_debut": DATE, "date_fin": DATE}, requis=("date_debut", "date_fin"), lecture_seule=True,
+)
+def operations_attendues(utilisateur, date_debut, date_fin):
+    from .exceptions import InvalidPeriodError, TarificationNotFoundError
+
+    debut, fin = _date_iso(date_debut, "date_debut"), _date_iso(date_fin, "date_fin")
+    if fin < debut:
+        raise ErreurOutil("date_fin doit suivre date_debut.")
+    if (fin - debut).days > 400:
+        raise ErreurOutil("Période trop longue : un an au plus.")
+
+    loyers = []
+    baux = Bail.objects.select_related('local__immeuble').prefetch_related('occupants', 'tarifications')
+    for bail in baux.order_by('local__immeuble__nom', 'local__numero_porte'):
+        termine = bail.date_fin is not None and bail.date_fin < debut
+        if bail.date_debut > fin or termine or not (bail.actif or bail.date_fin):
+            continue
+        reference = {"bail_id": bail.pk, "immeuble": bail.local.immeuble.nom, "porte": bail.local.numero_porte,
+                     "locataires": _personnes(bail)}
+        for periode in _periodes_de_loyer(bail, debut, fin):
+            try:
+                montants = BailCalculator.calculer_montants_periode(bail, periode)
+            except InvalidPeriodError:
+                continue
+            except TarificationNotFoundError as e:
+                loyers.append({**reference, "periode_du": periode, "erreur": str(e)})
+                continue
+            loyers.append({
+                **reference, "periode_du": montants['debut'], "periode_au": montants['fin'],
+                "frequence": bail.get_frequence_paiement_display().lower(),
+                "montant_attendu": montants['total'], "loyer_hc": montants['loyer_hc'],
+                "charges": montants['charges'] + montants['taxes'], "tva": montants['montant_tva'],
+                "prorata": montants['est_prorata'],
+            })
+
+    regularisations = [
+        {"bail_id": r.bail_id, "immeuble": r.bail.local.immeuble.nom, "porte": r.bail.local.numero_porte,
+         "locataires": _personnes(r.bail), "periode": [r.date_debut, r.date_fin], "solde": r.solde}
+        for r in Regularisation.objects.select_related('bail__local__immeuble').prefetch_related(
+            'bail__occupants').filter(payee=False)
+    ]
+    echeances = [
+        {"immeuble": e.credit.immeuble.nom, "banque": e.credit.nom_banque, "numero_pret": e.credit.numero_pret or None,
+         "date": e.date_echeance, "montant": e.mensualite_totale, "marquee_payee": e.payee}
+        for e in EcheanceCredit.objects.select_related('credit__immeuble').filter(
+            date_echeance__range=(debut, fin)).order_by('date_echeance')
+    ]
+    depenses = [
+        {"id": d.pk, "immeuble": d.immeuble.nom, "date": d.date, "libelle": d.libelle, "montant": d.montant}
+        for d in Depense.objects.select_related('immeuble').filter(date__range=(debut, fin)).order_by('date')
+    ]
+    return {
+        "periode": [debut, fin],
+        "credits_attendus": {
+            "loyers": loyers,
+            "total_loyers": sum((l["montant_attendu"] for l in loyers if "montant_attendu" in l), Decimal('0')),
+            "regularisations_non_payees": regularisations,
+        },
+        "debits_attendus": {"echeances_credit": echeances, "depenses_enregistrees": depenses},
+    }
+
+
+@outil(
+    "classer_document", "Classer un document reçu (relevé, courrier...)",
+    "Pour une pièce qui n'est pas une facture à enregistrer (relevé bancaire vérifié, courrier, avis, "
+    "contrat...) : la marque comme traitée avec un résumé de ce qui a été fait ou constaté (ex. « Relevé "
+    "de novembre vérifié : 5 loyers reçus, manque A2 (650 €) »). Avec immeuble_id, en range aussi une "
+    "copie dans le dossier d'archives de ce bien, sous nom_fichier (sans extension, ex. « 2026-11 Relevé "
+    "Banque Populaire » ; par défaut date du jour + nom d'origine).",
+    {"piece_id": ENTIER, "resume": TEXTE, "immeuble_id": ENTIER, "nom_fichier": TEXTE},
+    requis=("piece_id", "resume"),
+)
+def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichier=None):
+    piece = _piece(piece_id)
+    if piece.statut != 'A_TRAITER':
+        raise ErreurOutil(f"Cette pièce est déjà « {piece.get_statut_display()} » : {piece.resultat}")
+    resume = (resume or '').strip()[:1000]
+    if not resume:
+        raise ErreurOutil("resume ne peut pas être vide.")
+    resultat = resume
+    if immeuble_id:
+        immeuble = _immeuble(immeuble_id)
+        extension = os.path.splitext(piece.fichier.name)[1]
+        base = (nom_fichier or '').strip() or \
+            f"{timezone.localdate():%Y-%m-%d} {os.path.splitext(piece.nom_origine)[0]}"
+        if base.lower().endswith(extension.lower()):
+            base = base[:-len(extension)]
+        piece.chemin_archive = _erreur_archives(
+            archives.enregistrer_nouveau_fichier, immeuble, base + extension, pieces.lire_contenu(piece))
+        piece.immeuble = immeuble
+        resultat += f" — archivé dans « {piece.chemin_archive} »"
+    piece.statut = 'TRAITEE'
+    piece.traitee_le = timezone.now()
+    piece.resultat = resultat
+    piece.save()
+    return {
+        "piece_id": piece.pk, "resultat": resultat,
+        "archive": {
+            "chemin": piece.chemin_archive,
+            "lien": _url(reverse('app_archives_fichier') + '?' + urlencode({'chemin': piece.chemin_archive})),
+        } if piece.chemin_archive else None,
+        "reste_a_traiter": PieceRecue.objects.filter(statut='A_TRAITER').count(),
+    }

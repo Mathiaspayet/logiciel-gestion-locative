@@ -1579,6 +1579,8 @@ def piece_miniature_view(request, pk):
     from core.models import PieceRecue
 
     piece = get_object_or_404(PieceRecue, pk=pk)
+    if piece.est_texte:
+        raise Http404("Pas de miniature pour un relevé CSV")
     try:
         image = pieces.miniature(piece)
     except Exception:
