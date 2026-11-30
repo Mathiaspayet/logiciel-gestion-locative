@@ -4,6 +4,10 @@
 # Mise a jour : modifier une version ici, verifier que `manage.py test` passe.
 Django==5.2.17
 reportlab==5.0.0
+# Photos des factures (miniatures, image envoyée à Claude) ; déjà requis par reportlab
+pillow==13.0.0
+# PDF des factures : texte et image des pages pour Claude
+pypdfium2==5.15.2
 python-dateutil==2.9.0.post0
 gunicorn==26.1.0
 whitenoise==6.12.0

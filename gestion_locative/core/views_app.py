@@ -819,7 +819,8 @@ def depense_edit_view(request, pk):
 def depense_delete_view(request, pk):
     """Supprimer une depense (modal HTMX)."""
     depense = get_object_or_404(Depense, pk=pk)
-    return _suppression_modal(request, depense, f'/app/depenses/{pk}/supprimer/')
+    return _suppression_modal(request, depense, f'/app/depenses/{pk}/supprimer/',
+                              avant_suppression=_effacer_justificatif)
 
 
 # ─── CRUD CleRepartition ──────────────────────────────────────────────────
@@ -1197,10 +1198,16 @@ def proprietaire_delete_view(request, pk):
 
 # ─── Charges fiscales ──────────────────────────────────────────────────────
 
-def _effacer_justificatif(charge):
-    """Supprime du disque le fichier justificatif d'une charge."""
-    if charge.justificatif:
-        charge.justificatif.delete(save=False)
+def _effacer_justificatif(objet):
+    """Supprime du disque le justificatif d'une charge ou d'une dépense.
+
+    Sauf s'il sert encore ailleurs : une facture classée par Claude partage son
+    fichier entre la pièce reçue, la dépense et la charge fiscale.
+    """
+    from core.models import fichier_encore_utilise
+
+    if objet.justificatif and not fichier_encore_utilise(objet.justificatif.name, sauf=objet):
+        objet.justificatif.delete(save=False)
 
 
 @login_required
@@ -1507,3 +1514,76 @@ def sauvegarde_fichier_view(request, nom):
         raise Http404("Sauvegarde introuvable")
     return FileResponse(open(chemin, 'rb'), as_attachment=True, filename=chemin.name,
                         content_type='application/gzip')
+
+
+# ─── Factures reçues (envoyées depuis le téléphone, classées par Claude) ────
+
+@login_required
+def factures_view(request):
+    """Page Factures : envoyer une photo ou un PDF, voir ce qui attend Claude."""
+    from core import pieces
+    from core.models import Fournisseur, PieceRecue, fichier_encore_utilise
+
+    if request.method == 'POST':
+        action = request.POST.get('action')
+        if action == 'envoyer':
+            fichiers = request.FILES.getlist('fichiers')
+            if not fichiers:
+                messages.error(request, "Aucun fichier reçu.")
+            recues = 0
+            for fichier in fichiers:
+                try:
+                    piece, deja = pieces.enregistrer_piece(fichier, request.POST.get('note', ''))
+                except pieces.ErreurPiece as e:
+                    messages.error(request, str(e))
+                    continue
+                if deja:
+                    messages.warning(request, (
+                        f"« {fichier.name} » a déjà été envoyée le "
+                        f"{timezone.localtime(deja.recue_le):%d/%m/%Y} ({deja.get_statut_display().lower()}) : "
+                        "pas de doublon."))
+                else:
+                    recues += 1
+            if recues:
+                messages.success(request, (
+                    f"{recues} facture(s) reçue(s). Demandez maintenant à Claude : « Traite mes factures »."))
+            return redirect('app_factures')
+
+        piece = get_object_or_404(PieceRecue, pk=request.POST.get('piece') or 0)
+        if action == 'supprimer' and piece.statut != 'TRAITEE':
+            nom = piece.fichier.name
+            piece.delete()
+            if not fichier_encore_utilise(nom):
+                piece.fichier.storage.delete(nom)
+            messages.success(request, f"« {piece.nom_origine} » supprimée.")
+        elif action == 'remettre' and piece.statut == 'IGNOREE':
+            piece.statut, piece.traitee_le, piece.resultat = 'A_TRAITER', None, ''
+            piece.save(update_fields=['statut', 'traitee_le', 'resultat'])
+            messages.success(request, f"« {piece.nom_origine} » est de nouveau à traiter.")
+        return redirect('app_factures')
+
+    return render(request, 'app/factures.html', {
+        'a_traiter': PieceRecue.objects.filter(statut='A_TRAITER').order_by('recue_le'),
+        'traitees': PieceRecue.objects.filter(statut='TRAITEE').select_related(
+            'immeuble', 'depense', 'charge_fiscale').order_by('-traitee_le')[:20],
+        'ignorees': PieceRecue.objects.filter(statut='IGNOREE').order_by('-traitee_le')[:20],
+        'fournisseurs': Fournisseur.objects.select_related('immeuble', 'cle_repartition'),
+        'types_acceptes': ','.join(pieces.EXTENSIONS_ACCEPTEES),
+    })
+
+
+@login_required
+def piece_miniature_view(request, pk):
+    """Petite image d'une pièce reçue (photo ou première page du PDF)."""
+    from core import pieces
+    from core.models import PieceRecue
+
+    piece = get_object_or_404(PieceRecue, pk=pk)
+    try:
+        image = pieces.miniature(piece)
+    except Exception:
+        logger.warning("Miniature impossible pour la pièce %s", pk, exc_info=True)
+        raise Http404("Miniature indisponible")
+    reponse = HttpResponse(image, content_type='image/jpeg')
+    reponse['Cache-Control'] = 'private, max-age=86400'
+    return reponse

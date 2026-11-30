@@ -446,9 +446,10 @@ class Depense(models.Model):
     montant = models.DecimalField(max_digits=10, decimal_places=2)
     date_debut = models.DateField(null=True, blank=True, verbose_name="Début période", help_text="Optionnel : Si la dépense couvre une période")
     date_fin = models.DateField(null=True, blank=True, verbose_name="Fin période")
-    
-    # Optionnel : pour stocker le PDF de la facture fournisseur
-    # fichier = models.FileField(upload_to='factures/', null=True, blank=True)
+    # Facture du fournisseur (photo ou PDF). Peut être le même fichier qu'une
+    # pièce reçue (core/pieces.py) : voir fichier_encore_utilise().
+    justificatif = models.FileField(upload_to='justificatifs/%Y/', null=True, blank=True,
+                                    verbose_name="Justificatif")
 
     def __str__(self):
         return f"{self.date} - {self.libelle} ({self.montant}€)"
@@ -987,3 +988,104 @@ class Reglages(models.Model):
         reglages, _ = cls.objects.get_or_create(pk=1)
         return reglages
 
+
+
+# =============================================================================
+# Factures reçues : la « boîte de réception » remplie depuis le téléphone
+# (page Factures), traitée ensuite par Claude avec le connecteur (core/pieces.py,
+# outils lister_pieces_a_traiter, lire_piece, classer_facture).
+# =============================================================================
+
+class Fournisseur(models.Model):
+    """Mémoire des fournisseurs : ce qu'on fait habituellement de leurs factures.
+
+    Claude s'en sert pour classer une facture comme les précédentes. Un même
+    fournisseur peut avoir une ligne par bien (ex. un contrat d'électricité par
+    immeuble), reconnue grâce au numéro de client ou de contrat.
+    """
+    DESTINATION_CHOICES = [
+        ('DEPENSE', 'Charge à répartir entre les locataires'),
+        ('CHARGE_FISCALE', 'Charge déductible (non récupérable)'),
+        ('LES_DEUX', 'Les deux'),
+        ('ARCHIVE', 'Archivée seulement'),
+    ]
+
+    nom = models.CharField(max_length=200)
+    reference = models.CharField(max_length=100, blank=True, verbose_name="N° de client ou de contrat")
+    immeuble = models.ForeignKey(Immeuble, on_delete=models.CASCADE, null=True, blank=True,
+                                 related_name='fournisseurs')
+    destination = models.CharField(max_length=20, choices=DESTINATION_CHOICES, default='DEPENSE')
+    cle_repartition = models.ForeignKey(CleRepartition, on_delete=models.SET_NULL, null=True, blank=True,
+                                        related_name='fournisseurs')
+    type_charge_fiscale = models.CharField(max_length=30, choices=ChargeFiscale.TYPE_CHARGE_CHOICES,
+                                           blank=True)
+    libelle = models.CharField(max_length=200, blank=True, verbose_name="Libellé habituel")
+    notes = models.TextField(blank=True)
+    nombre_factures = models.PositiveIntegerField(default=0)
+    derniere_facture = models.DateField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "Fournisseur"
+        ordering = ['nom', 'reference']
+
+    def __str__(self):
+        return " - ".join(filter(None, [self.nom, self.reference, self.immeuble.nom if self.immeuble else '']))
+
+
+class PieceRecue(models.Model):
+    """Une facture (photo ou PDF) envoyée depuis le téléphone, en attente ou traitée."""
+    STATUT_CHOICES = [
+        ('A_TRAITER', 'À traiter'),
+        ('TRAITEE', 'Traitée'),
+        ('IGNOREE', 'Ignorée'),
+    ]
+
+    fichier = models.FileField(upload_to='justificatifs/%Y/')
+    nom_origine = models.CharField(max_length=255)
+    empreinte = models.CharField(max_length=64, db_index=True, help_text="SHA-256 : repère les envois en double")
+    taille = models.PositiveIntegerField(default=0)
+    note = models.CharField(max_length=300, blank=True, verbose_name="Note")
+    recue_le = models.DateTimeField(auto_now_add=True)
+    statut = models.CharField(max_length=20, choices=STATUT_CHOICES, default='A_TRAITER', db_index=True)
+    traitee_le = models.DateTimeField(null=True, blank=True)
+    resultat = models.TextField(blank=True, help_text="Ce qui a été fait de la pièce")
+    immeuble = models.ForeignKey(Immeuble, on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='pieces_recues')
+    fournisseur = models.ForeignKey(Fournisseur, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='pieces')
+    depense = models.ForeignKey(Depense, on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name='pieces')
+    charge_fiscale = models.ForeignKey(ChargeFiscale, on_delete=models.SET_NULL, null=True, blank=True,
+                                       related_name='pieces')
+    chemin_archive = models.CharField(max_length=500, blank=True,
+                                      help_text="Copie enregistrée dans les archives du NAS")
+
+    class Meta:
+        verbose_name = "Pièce reçue"
+        verbose_name_plural = "Pièces reçues"
+        ordering = ['-recue_le']
+
+    def __str__(self):
+        return f"{self.nom_origine} ({self.get_statut_display()})"
+
+    @property
+    def est_pdf(self):
+        return self.fichier.name.lower().endswith('.pdf')
+
+
+def fichier_encore_utilise(nom, sauf=None):
+    """Le fichier est-il encore utilisé par une pièce, une dépense ou une charge ?
+
+    Une facture classée par Claude partage son fichier entre la pièce reçue, la
+    dépense et la charge fiscale : on ne l'efface du disque que s'il ne sert
+    plus à personne. « sauf » : l'objet en cours de suppression.
+    """
+    if not nom:
+        return False
+    for modele, champ in ((PieceRecue, 'fichier'), (Depense, 'justificatif'), (ChargeFiscale, 'justificatif')):
+        requete = modele.objects.filter(**{champ: nom})
+        if sauf is not None and isinstance(sauf, modele):
+            requete = requete.exclude(pk=sauf.pk)
+        if requete.exists():
+            return True
+    return False

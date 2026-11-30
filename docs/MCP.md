@@ -3,7 +3,8 @@
 L'application contient un **serveur MCP** : une porte d'entrée qui permet à Claude
 (sur le web, l'ordinateur ou le téléphone) de **consulter** vos biens, baux et
 finances, de **préparer** des documents (quittances, avis d'échéance,
-régularisations, courriers de révision) et de les **ranger** dans vos archives
+régularisations, courriers de révision), de **classer les factures** que vous
+photographiez avec votre téléphone, et de **ranger** tout cela dans vos archives
 du NAS.
 
 Même fonctionnement que le connecteur de l'appli Menus famille. Rien à payer en
@@ -38,6 +39,7 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 - « Calcule la régularisation de charges 2025 du bail de l'appartement A2, sans l'enregistrer. »
 - « L'IRL du 3e trimestre est à 147,20 : prépare les courriers de révision. »
 - « Montre-moi les dossiers des archives, on va choisir celui de chaque bien. »
+- « Traite mes factures. » (après les avoir photographiées dans la page Factures)
 
 ## Ce que Claude peut faire (outils)
 
@@ -51,6 +53,11 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 | `preparer_document` | quittance, avis d'échéance, régularisation, courrier de révision (PDF) |
 | `explorer_archives` | parcourir les dossiers des archives du NAS (lecture seule) |
 | `definir_dossier_archives` | choisir le dossier où les documents d'un bien peuvent être rangés |
+| `lister_pieces_a_traiter` | factures envoyées depuis le téléphone, mémoire des fournisseurs, biens et clés |
+| `lire_piece` | regarder une facture (image de la photo ; texte et pages d'un PDF) |
+| `classer_facture` | enregistrer la facture (dépense à répartir et/ou charge déductible), l'archiver, retenir le fournisseur |
+| `ignorer_piece` | mettre de côté une pièce (doublon, document sans rapport) |
+| `memoriser_fournisseur` | corriger la mémoire d'un fournisseur (bien, n° de contrat, habitudes) |
 
 Dans Claude, chaque outil peut être réglé sur *Toujours autoriser*, *Demander* ou
 *Bloqué* (page du connecteur → permissions des outils). Conseil : laissez
@@ -60,6 +67,35 @@ Dans Claude, chaque outil peut être réglé sur *Toujours autoriser*, *Demander
 faut être connecté à l'application pour l'ouvrir. Le lien refabrique le document à
 la demande et n'enregistre jamais rien. Une régularisation n'est ajoutée à
 l'historique du bail que si vous le demandez explicitement à Claude.
+
+## Factures photographiées
+
+1. Sur le téléphone, ouvrez l'application → **Factures** (menu de gauche).
+   **Prendre une photo** ouvre l'appareil photo ; **Choisir des fichiers** prend
+   des photos ou des PDF déjà enregistrés (plusieurs à la fois). Une note
+   facultative aide Claude (« chaudière du 2e »). Un même fichier envoyé deux
+   fois n'est gardé qu'une fois.
+2. Dans Claude : **« Traite mes factures »**. Pour chaque facture, Claude la
+   regarde, reconnaît le fournisseur, la date, le montant et le bien, puis :
+   - fournisseur **déjà connu** et facture semblable aux précédentes : il la
+     classe comme d'habitude et vous le dit ;
+   - **nouveau** fournisseur ou doute : il vous propose le classement et attend
+     votre accord.
+3. Classer une facture, c'est :
+   - l'enregistrer comme **dépense à répartir** entre les locataires (avec sa clé
+     de répartition : elle comptera dans les régularisations de charges), et/ou
+     comme **charge déductible** (bilan fiscal) ; la facture devient le
+     justificatif, visible dans la fiche de l'immeuble ;
+   - en ranger une **copie** dans le dossier d'archives du bien, nommée
+     « 2026-11-20 EDF - Électricité parties communes - 87,30 €.jpg » ;
+   - **retenir le fournisseur** (bien, n° de client ou de contrat, clé, type de
+     charge) pour classer seul ses prochaines factures.
+
+Garde-fous : une dépense ou charge identique déjà enregistrée bloque le
+classement (Claude vous demande si c'est bien une autre facture) ; si la copie ne
+peut pas être archivée (pas de dossier choisi pour le bien), rien n'est
+enregistré. La page **Factures** montre ce qui attend, ce qui a été fait (avec
+la copie archivée) et ce que Claude a retenu de chaque fournisseur.
 
 ## Archives du NAS : ce que l'application a le droit de faire
 

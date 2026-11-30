@@ -1372,6 +1372,7 @@ class McpConnexionTests(McpFixture):
         self.assertEqual(noms, {
             "lire_patrimoine", "lire_immeuble", "lire_bail", "lire_finances", "lister_alertes",
             "preparer_document", "explorer_archives", "definir_dossier_archives",
+            "lister_pieces_a_traiter", "lire_piece", "classer_facture", "ignorer_piece", "memoriser_fournisseur",
         })
 
     def test_renouvellement_du_jeton(self):
@@ -1724,3 +1725,267 @@ class SauvegardeAutomatiqueTests(TestCase):
         reglages = Reglages.charger()
         self.assertEqual((reglages.sauvegarde_heure.hour, reglages.sauvegarde_heure.minute), (4, 30))
         self.assertEqual(reglages.sauvegarde_nombre_a_garder, 10)
+
+
+# ─── Factures envoyées depuis le téléphone et classées par Claude ────────────
+
+import io  # noqa: E402
+
+from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
+
+from core.models import Fournisseur, PieceRecue  # noqa: E402
+
+
+def photo_de_facture(largeur=3000, hauteur=2000, couleur=(250, 250, 240)):
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", (largeur, hauteur), couleur)
+    ImageDraw.Draw(image).rectangle([100, 100, 900, 300], fill=(20, 20, 20))
+    sortie = io.BytesIO()
+    image.save(sortie, "JPEG", quality=90)
+    return sortie.getvalue()
+
+
+def pdf_de_facture(texte="Facture EDF 123,45 EUR", pages=1):
+    from reportlab.pdfgen import canvas
+    sortie = io.BytesIO()
+    feuille = canvas.Canvas(sortie)
+    for numero in range(pages):
+        feuille.drawString(100, 750, f"{texte} - page {numero + 1}")
+        feuille.showPage()
+    feuille.save()
+    return sortie.getvalue()
+
+
+class FacturesTests(McpFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.media = Path(tempfile.mkdtemp())
+        self.reglages_media = override_settings(MEDIA_ROOT=self.media)
+        self.reglages_media.enable()
+        self.jeton = self.connecter()["access_token"]
+        self.cle = CleRepartition.objects.create(immeuble=self.immeuble, nom="Electricite communs")
+        self.photo = photo_de_facture()
+
+    def tearDown(self):
+        self.reglages_media.disable()
+        shutil.rmtree(self.media, ignore_errors=True)
+        super().tearDown()
+
+    def envoyer(self, *fichiers, note=""):
+        self.client.force_login(self.user)
+        return self.client.post("/app/factures/", {"action": "envoyer", "note": note, "fichiers": list(fichiers)},
+                                follow=True)
+
+    def piece_photo(self):
+        self.envoyer(SimpleUploadedFile("IMG_0001.jpg", self.photo, content_type="image/jpeg"))
+        return PieceRecue.objects.get(nom_origine="IMG_0001.jpg")
+
+    def test_envoi_depuis_la_page(self):
+        self.assertEqual(self.client.get("/app/factures/").status_code, 302)  # connexion exigée
+        reponse = self.envoyer(
+            SimpleUploadedFile("IMG_0001.jpg", self.photo, content_type="image/jpeg"),
+            SimpleUploadedFile("facture.pdf", pdf_de_facture(), content_type="application/pdf"),
+            note="chaudiere",
+        )
+        self.assertContains(reponse, "2 facture(s) reçue(s)")
+        self.assertContains(reponse, "À traiter par Claude (2)")
+        self.assertEqual(PieceRecue.objects.filter(statut="A_TRAITER", note="chaudiere").count(), 2)
+
+        # Même fichier renvoyé : pas de doublon. Fichiers invalides : refusés.
+        reponse = self.envoyer(
+            SimpleUploadedFile("copie.jpg", self.photo, content_type="image/jpeg"),
+            SimpleUploadedFile("page.html", b"<script>x</script>", content_type="text/html"),
+            SimpleUploadedFile("faux.jpg", b"pas une image", content_type="image/jpeg"),
+        )
+        self.assertContains(reponse, "déjà été envoyée")
+        self.assertContains(reponse, "format non pris en charge")
+        self.assertContains(reponse, "pas une image lisible")
+        self.assertEqual(PieceRecue.objects.count(), 2)
+
+        # Miniatures (photo et première page du PDF) et compteur du menu
+        for piece in PieceRecue.objects.all():
+            reponse = self.client.get(f"/app/factures/{piece.pk}/miniature/")
+            self.assertEqual(reponse["Content-Type"], "image/jpeg")
+            self.assertTrue(reponse.content.startswith(b"\xff\xd8"))
+        self.assertContains(self.client.get("/app/"), "Factures")
+
+    def test_claude_regarde_la_photo_et_le_pdf(self):
+        photo = self.piece_photo()
+        self.envoyer(SimpleUploadedFile("edf.pdf", pdf_de_facture(pages=4), content_type="application/pdf"))
+        pdf = PieceRecue.objects.get(nom_origine="edf.pdf")
+
+        erreur, liste = self.outil(self.jeton, "lister_pieces_a_traiter")
+        self.assertFalse(erreur, liste)
+        self.assertEqual([p["id"] for p in liste["pieces"]], [photo.pk, pdf.pk])
+        self.assertEqual(liste["immeubles"][0]["cles_repartition"], [{"id": self.cle.pk, "nom": self.cle.nom}])
+        self.assertIn("TAXE_FONCIERE", liste["types_charge_fiscale"])
+
+        # La photo arrive à Claude en image allégée (côté le plus long ≤ 1568 px)
+        from PIL import Image
+        resultat = self.rpc(self.jeton, "tools/call", {"name": "lire_piece",
+                                                       "arguments": {"piece_id": photo.pk}})["result"]
+        self.assertFalse(resultat["isError"])
+        image = resultat["content"][1]
+        self.assertEqual((image["type"], image["mimeType"]), ("image", "image/jpeg"))
+        with Image.open(io.BytesIO(base64.b64decode(image["data"]))) as vue:
+            self.assertEqual(max(vue.size), 1568)
+
+        # PDF : le texte de toutes les pages et l'image des 3 premières
+        resultat = self.rpc(self.jeton, "tools/call", {"name": "lire_piece",
+                                                       "arguments": {"piece_id": pdf.pk}})["result"]
+        donnees = json.loads(resultat["content"][0]["text"])
+        self.assertEqual(donnees["pages_total"], 4)
+        self.assertEqual(donnees["pages_montrees"], [1, 2, 3])
+        self.assertIn("Facture EDF 123,45 EUR - page 4", donnees["texte_pdf"])
+        self.assertEqual(len(resultat["content"]), 4)
+        erreur, message = self.outil(self.jeton, "lire_piece", piece_id=pdf.pk, page=9)
+        self.assertTrue(erreur)
+        self.assertIn("4 page(s)", message)
+
+    def test_classer_enregistre_archive_et_retient_le_fournisseur(self):
+        piece = self.piece_photo()
+        self.immeuble.dossier_archives = "Residence A/Factures"
+        self.immeuble.save()
+        erreur, alertes = self.outil(self.jeton, "lister_alertes")
+        self.assertIn("factures", {a["type"] for a in alertes["alertes"]})
+
+        erreur, resultat = self.outil(
+            self.jeton, "classer_facture", piece_id=piece.pk, immeuble_id=self.immeuble.pk,
+            fournisseur="EDF", date="2026-10-15", montant=123.45, libelle="EDF - Electricite communs",
+            destination="depense", cle_repartition_id=self.cle.pk, date_debut="2026-08-01",
+            date_fin="2026-09-30", reference_fournisseur="PDL 123", notes_fournisseur="Facture bimestrielle")
+        self.assertFalse(erreur, resultat)
+
+        depense = Depense.objects.get(pk=resultat["depense_id"])
+        self.assertEqual((depense.montant, depense.cle_repartition, depense.date_fin),
+                         (Decimal("123.45"), self.cle, date(2026, 9, 30)))
+        piece.refresh_from_db()
+        self.assertEqual(depense.justificatif.name, piece.fichier.name)
+        self.assertEqual(piece.statut, "TRAITEE")
+        self.assertEqual(piece.depense, depense)
+
+        # Copie fidèle dans le dossier du bien, sans toucher à l'existant
+        archive = self.archives / resultat["archive"]["chemin"]
+        self.assertEqual(archive.name, "2026-10-15 EDF - Electricite communs - 123,45 €.jpg")
+        self.assertEqual(archive.read_bytes(), self.photo)
+        self.assertEqual((self.archives / "Residence A" / "Factures" / "edf.pdf").read_bytes(),
+                         b"%PDF-1.4 existant")
+
+        memoire = Fournisseur.objects.get()
+        self.assertEqual((memoire.nom, memoire.reference, memoire.immeuble, memoire.cle_repartition,
+                          memoire.nombre_factures, memoire.notes),
+                         ("EDF", "PDL 123", self.immeuble, self.cle, 1, "Facture bimestrielle"))
+        self.assertEqual(resultat["reste_a_traiter"], 0)
+
+        # Déjà traitée : on ne la classe pas deux fois
+        erreur, message = self.outil(self.jeton, "classer_facture", piece_id=piece.pk,
+                                     immeuble_id=self.immeuble.pk, fournisseur="EDF", date="2026-10-15",
+                                     montant=1, libelle="x", destination="archive")
+        self.assertTrue(erreur)
+        self.assertIn("déjà", message)
+
+        # La facture suivante du même fournisseur complète la même ligne de mémoire
+        self.envoyer(SimpleUploadedFile("IMG_0002.jpg", photo_de_facture(couleur=(255, 255, 255)),
+                                        content_type="image/jpeg"))
+        suivante = PieceRecue.objects.get(nom_origine="IMG_0002.jpg")
+        erreur, resultat = self.outil(
+            self.jeton, "classer_facture", piece_id=suivante.pk, immeuble_id=self.immeuble.pk,
+            fournisseur="edf", date="2026-12-15", montant=98, libelle="EDF - Electricite communs",
+            destination="depense", cle_repartition_id=self.cle.pk, archiver=False)
+        self.assertFalse(erreur, resultat)
+        memoire.refresh_from_db()
+        self.assertEqual((Fournisseur.objects.count(), memoire.nombre_factures, memoire.derniere_facture),
+                         (1, 2, date(2026, 12, 15)))
+
+        # Le justificatif s'affiche dans la fiche de l'immeuble et s'ouvre
+        reponse = self.client.get(f"/app/immeubles/{self.immeuble.pk}/tab/finances/")
+        self.assertContains(reponse, depense.justificatif.url)
+        self.assertEqual((self.media / depense.justificatif.name).read_bytes(), self.photo)
+
+    def test_rien_n_est_enregistre_a_moitie(self):
+        piece = self.piece_photo()
+        arguments = dict(piece_id=piece.pk, immeuble_id=self.immeuble.pk, fournisseur="Plombier",
+                         date="2026-10-01", montant=250, libelle="Plombier - fuite")
+        # Charge à répartir sans clé : refusée (elle ne compterait dans aucune régularisation)
+        erreur, message = self.outil(self.jeton, "classer_facture", destination="depense", **arguments)
+        self.assertTrue(erreur)
+        self.assertIn(f"{self.cle.pk} = {self.cle.nom}", message)
+        # Charge fiscale sans type : refusée
+        erreur, message = self.outil(self.jeton, "classer_facture", destination="charge_fiscale", **arguments)
+        self.assertIn("type_charge_fiscale", message)
+        # Archivage impossible (aucun dossier choisi) : la charge créée juste avant est annulée
+        erreur, message = self.outil(self.jeton, "classer_facture", destination="charge_fiscale",
+                                     type_charge_fiscale="TRAVAUX", **arguments)
+        self.assertTrue(erreur)
+        self.assertIn("Aucun dossier d'archives", message)
+        self.assertFalse(ChargeFiscale.objects.exists())
+        self.assertFalse(Fournisseur.objects.exists())
+        piece.refresh_from_db()
+        self.assertEqual(piece.statut, "A_TRAITER")
+
+    def test_doublons_et_facture_partagee(self):
+        piece = self.piece_photo()
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.cle, date=date(2026, 4, 15),
+                               libelle="Taxe ordures", montant=Decimal("180"))
+        arguments = dict(piece_id=piece.pk, immeuble_id=self.immeuble.pk, fournisseur="Impots",
+                         date="2026-04-15", montant=1200, libelle="Taxe fonciere 2026", destination="les_deux",
+                         cle_repartition_id=self.cle.pk, montant_a_repartir=180,
+                         type_charge_fiscale="TAXE_FONCIERE", archiver=False)
+        erreur, message = self.outil(self.jeton, "classer_facture", **arguments)
+        self.assertTrue(erreur)
+        self.assertIn("Doublon possible", message)
+
+        erreur, resultat = self.outil(self.jeton, "classer_facture", confirmer_doublon=True, **arguments)
+        self.assertFalse(erreur, resultat)
+        charge = ChargeFiscale.objects.get(pk=resultat["charge_fiscale_id"])
+        self.assertEqual((charge.montant, charge.annee, charge.type_charge),
+                         (Decimal("1200.00"), 2026, "TAXE_FONCIERE"))
+        self.assertEqual(Depense.objects.get(pk=resultat["depense_id"]).montant, Decimal("180.00"))
+
+        # Supprimer la dépense n'efface pas le fichier, encore utilisé par la pièce et la charge
+        self.client.post(f"/app/depenses/{resultat['depense_id']}/supprimer/")
+        self.assertFalse(Depense.objects.filter(pk=resultat["depense_id"]).exists())
+        self.assertTrue((self.media / charge.justificatif.name).exists())
+
+    def test_ignorer_remettre_supprimer(self):
+        piece = self.piece_photo()
+        erreur, resultat = self.outil(self.jeton, "ignorer_piece", piece_id=piece.pk, raison="envoi en double")
+        self.assertFalse(erreur, resultat)
+        piece.refresh_from_db()
+        self.assertEqual((piece.statut, piece.resultat), ("IGNOREE", "Ignorée : envoi en double"))
+        self.assertContains(self.client.get("/app/factures/"), "Remettre à traiter")
+
+        self.client.post("/app/factures/", {"action": "remettre", "piece": piece.pk})
+        piece.refresh_from_db()
+        self.assertEqual(piece.statut, "A_TRAITER")
+
+        fichier = self.media / piece.fichier.name
+        self.assertTrue(fichier.exists())
+        self.client.post("/app/factures/", {"action": "supprimer", "piece": piece.pk})
+        self.assertFalse(PieceRecue.objects.exists())
+        self.assertFalse(fichier.exists())
+
+    def memoriser(self, **arguments):
+        # Appel direct : le paramètre « nom » de l'outil cache celui de self.outil()
+        resultat = self.rpc(self.jeton, "tools/call", {"name": "memoriser_fournisseur",
+                                                       "arguments": arguments})["result"]
+        texte = resultat["content"][0]["text"]
+        return resultat["isError"], (texte if resultat["isError"] else json.loads(texte))
+
+    def test_memoriser_fournisseur(self):
+        erreur, resultat = self.memoriser(nom="Assureur", immeuble_id=self.immeuble.pk,
+                                          destination="charge_fiscale", type_charge_fiscale="ASSURANCE_PNO",
+                                          notes="Echeance annuelle en janvier")
+        self.assertFalse(erreur, resultat)
+        identifiant = resultat["fournisseur"]["id"]
+        erreur, resultat = self.memoriser(fournisseur_id=identifiant, reference="Contrat 42")
+        self.assertEqual((resultat["fournisseur"]["reference"], resultat["fournisseur"]["notes"]),
+                         ("Contrat 42", "Echeance annuelle en janvier"))
+        erreur, message = self.memoriser(fournisseur_id=identifiant, cle_repartition_id=9999)
+        self.assertTrue(erreur)
+        self.client.force_login(self.user)
+        self.assertContains(self.client.get("/app/factures/"), "Contrat 42")
+        erreur, resultat = self.memoriser(fournisseur_id=identifiant, supprimer=True)
+        self.assertFalse(erreur, resultat)
+        self.assertFalse(Fournisseur.objects.exists())

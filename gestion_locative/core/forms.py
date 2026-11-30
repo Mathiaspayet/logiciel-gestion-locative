@@ -13,6 +13,11 @@ from core.models import (
 INPUT_CLASS = 'w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none'
 INPUT_CLASS_MOBILE = 'w-full px-3 py-3 border border-gray-300 rounded-lg text-base focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none'
 
+# Justificatifs acceptes : documents et photos. Refuser le reste (HTML, scripts...)
+# evite qu'un fichier depose puisse s'executer dans le navigateur a l'ouverture.
+EXTENSIONS_JUSTIFICATIF = ('.pdf', '.jpg', '.jpeg', '.png')
+TAILLE_MAX_JUSTIFICATIF = 10 * 1024 * 1024  # 10 Mo
+
 
 def _dates_au_format_iso(form):
     """Les champs <input type="date"> n'acceptent que le format AAAA-MM-JJ.
@@ -240,13 +245,18 @@ class CreditImmobilierForm(forms.ModelForm):
 class DepenseForm(forms.ModelForm):
     class Meta:
         model = Depense
-        fields = ['immeuble', 'libelle', 'montant', 'date', 'cle_repartition', 'date_debut', 'date_fin']
+        fields = ['immeuble', 'libelle', 'montant', 'date', 'cle_repartition', 'date_debut', 'date_fin',
+                  'justificatif']
         widgets = {
             'montant': forms.NumberInput(attrs={'step': '0.01'}),
             'date': forms.DateInput(attrs={'type': 'date'}),
             'date_debut': forms.DateInput(attrs={'type': 'date'}),
             'date_fin': forms.DateInput(attrs={'type': 'date'}),
+            'justificatif': forms.ClearableFileInput(attrs={'accept': ','.join(EXTENSIONS_JUSTIFICATIF)}),
         }
+
+    def clean_justificatif(self):
+        return verifier_justificatif(self.cleaned_data.get('justificatif'))
 
     def __init__(self, *args, **kwargs):
         immeuble = kwargs.pop('immeuble', None)
@@ -255,6 +265,7 @@ class DepenseForm(forms.ModelForm):
         self.fields['cle_repartition'].empty_label = "-- Aucune --"
         self.fields['date_debut'].required = False
         self.fields['date_fin'].required = False
+        self.fields['justificatif'].help_text = "PDF, JPG ou PNG, 10 Mo maximum."
         if immeuble:
             self.fields['cle_repartition'].queryset = CleRepartition.objects.filter(immeuble=immeuble)
 
@@ -371,12 +382,6 @@ class ProprietaireForm(forms.ModelForm):
 
 # ─── ChargeFiscale ───────────────────────────────────────────────────────────
 
-# Justificatifs acceptes : documents et photos. Refuser le reste (HTML, scripts...)
-# evite qu'un fichier depose puisse s'executer dans le navigateur a l'ouverture.
-EXTENSIONS_JUSTIFICATIF = ('.pdf', '.jpg', '.jpeg', '.png')
-TAILLE_MAX_JUSTIFICATIF = 10 * 1024 * 1024  # 10 Mo
-
-
 @_apply_css
 class ChargeFiscaleForm(forms.ModelForm):
     class Meta:
@@ -396,14 +401,17 @@ class ChargeFiscaleForm(forms.ModelForm):
         self.fields['justificatif'].help_text = "PDF, JPG ou PNG, 10 Mo maximum."
 
     def clean_justificatif(self):
-        fichier = self.cleaned_data.get('justificatif')
-        # Nouveau fichier envoye : on verifie son type et sa taille.
-        if fichier and hasattr(fichier, 'content_type'):
-            if Path(fichier.name).suffix.lower() not in EXTENSIONS_JUSTIFICATIF:
-                raise forms.ValidationError("Format refuse : PDF, JPG ou PNG uniquement.")
-            if fichier.size > TAILLE_MAX_JUSTIFICATIF:
-                raise forms.ValidationError("Fichier trop lourd (10 Mo maximum).")
-        return fichier
+        return verifier_justificatif(self.cleaned_data.get('justificatif'))
+
+
+def verifier_justificatif(fichier):
+    """Nouveau fichier envoye : on verifie son type et sa taille."""
+    if fichier and hasattr(fichier, 'content_type'):
+        if Path(fichier.name).suffix.lower() not in EXTENSIONS_JUSTIFICATIF:
+            raise forms.ValidationError("Format refuse : PDF, JPG ou PNG uniquement.")
+        if fichier.size > TAILLE_MAX_JUSTIFICATIF:
+            raise forms.ValidationError("Fichier trop lourd (10 Mo maximum).")
+    return fichier
 
 
 # ─── Amortissement ───────────────────────────────────────────────────────────

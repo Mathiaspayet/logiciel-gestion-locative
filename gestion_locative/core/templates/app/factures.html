@@ -1,0 +1,138 @@
+{% extends "app/base.html" %}
+
+{% block title %}Factures - Gestion Locative{% endblock %}
+{% block page_title %}Factures{% endblock %}
+
+{% block content %}
+<div class="space-y-6 max-w-3xl">
+
+    <!-- Envoi -->
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+        <h2 class="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-2">Envoyer une facture</h2>
+        <p class="text-sm text-gray-600 mb-4">
+            Photographiez la facture (ou choisissez un PDF), puis demandez à Claude : <strong>« Traite mes factures »</strong>.
+            Il l'enregistre dans le bon bien, la range dans le dossier d'archives et retient le fournisseur.
+        </p>
+        <form method="post" enctype="multipart/form-data" id="form-envoi">{% csrf_token %}
+            <input type="hidden" name="action" value="envoyer">
+            <label for="note" class="block text-xs text-gray-500 mb-1">Note pour Claude (facultatif)</label>
+            <input type="text" id="note" name="note" maxlength="300" placeholder="Ex. : réparation chaudière, appartement du 2e"
+                   class="w-full px-3 py-3 border border-gray-300 rounded-lg text-base focus:ring-2 focus:ring-blue-500 outline-none mb-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label class="flex items-center justify-center gap-2 px-4 py-4 rounded-xl bg-blue-600 text-white text-base font-medium cursor-pointer hover:bg-blue-700">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                    Prendre une photo
+                    <input type="file" name="fichiers" accept="image/*" capture="environment" class="hidden" data-envoi>
+                </label>
+                <label class="flex items-center justify-center gap-2 px-4 py-4 rounded-xl bg-white border border-gray-300 text-gray-800 text-base font-medium cursor-pointer hover:bg-gray-50">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+                    Choisir des fichiers
+                    <input type="file" name="fichiers" accept="{{ types_acceptes }},image/jpeg,image/png,application/pdf" multiple class="hidden" data-envoi>
+                </label>
+            </div>
+            <p class="text-xs text-gray-400 mt-2">Photos (JPG, PNG) ou PDF, 20 Mo maximum chacun.</p>
+            <p id="envoi-en-cours" class="hidden mt-3 text-sm text-blue-700">Envoi en cours…</p>
+        </form>
+    </div>
+
+    <!-- À traiter -->
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+        <h2 class="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-3">À traiter par Claude ({{ a_traiter|length }})</h2>
+        {% if a_traiter %}
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {% for piece in a_traiter %}
+            <div class="border border-gray-200 rounded-lg overflow-hidden flex flex-col">
+                <a href="{{ piece.fichier.url }}" target="_blank" rel="noopener" class="block bg-gray-100 aspect-[3/4]">
+                    <img src="{% url 'app_piece_miniature' pk=piece.pk %}" alt="{{ piece.nom_origine }}" loading="lazy" class="w-full h-full object-cover">
+                </a>
+                <div class="p-2 text-xs flex-1 flex flex-col gap-1">
+                    <p class="text-gray-500">Reçue le {{ piece.recue_le|date:"d/m/Y H:i" }}</p>
+                    {% if piece.note %}<p class="text-gray-800">{{ piece.note }}</p>{% endif %}
+                    <form method="post" class="mt-auto" onsubmit="return confirm('Supprimer cette pièce ?');">{% csrf_token %}
+                        <input type="hidden" name="piece" value="{{ piece.pk }}">
+                        <button type="submit" name="action" value="supprimer" class="text-red-500 hover:text-red-700">Supprimer</button>
+                    </form>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-sm text-gray-500">Rien en attente.</p>
+        {% endif %}
+    </div>
+
+    <!-- Traitées -->
+    {% if traitees %}
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+        <h2 class="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-3">Traitées récemment</h2>
+        <div class="divide-y divide-gray-100">
+            {% for piece in traitees %}
+            <div class="py-2 text-sm">
+                <p class="text-gray-900">{{ piece.resultat }}</p>
+                <p class="text-xs text-gray-500">
+                    {{ piece.traitee_le|date:"d/m/Y H:i" }}{% if piece.immeuble %} · {{ piece.immeuble.nom }}{% endif %}
+                    · <a href="{{ piece.fichier.url }}" target="_blank" rel="noopener" class="text-blue-600 hover:text-blue-800">voir la facture</a>
+                    {% if piece.chemin_archive %} · <a href="{% url 'app_archives_fichier' %}?chemin={{ piece.chemin_archive|urlencode }}" target="_blank" rel="noopener" class="text-blue-600 hover:text-blue-800">copie archivée</a>{% endif %}
+                </p>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Ignorées -->
+    {% if ignorees %}
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+        <h2 class="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-3">Mises de côté</h2>
+        <div class="divide-y divide-gray-100">
+            {% for piece in ignorees %}
+            <div class="py-2 text-sm flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <a href="{{ piece.fichier.url }}" target="_blank" rel="noopener" class="text-blue-600 hover:text-blue-800">{{ piece.nom_origine }}</a>
+                    <p class="text-xs text-gray-500">{{ piece.resultat }}</p>
+                </div>
+                <form method="post" class="flex gap-3 text-xs">{% csrf_token %}
+                    <input type="hidden" name="piece" value="{{ piece.pk }}">
+                    <button type="submit" name="action" value="remettre" class="text-blue-600 hover:text-blue-800">Remettre à traiter</button>
+                    <button type="submit" name="action" value="supprimer" class="text-red-500 hover:text-red-700" onclick="return confirm('Supprimer cette pièce ?');">Supprimer</button>
+                </form>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Mémoire des fournisseurs -->
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+        <h2 class="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-2">Fournisseurs retenus par Claude</h2>
+        <p class="text-sm text-gray-600 mb-3">Ce que Claude a appris de vos factures. Pour corriger une ligne, dites-le-lui simplement.</p>
+        {% if fournisseurs %}
+        <div class="divide-y divide-gray-100 border border-gray-200 rounded-lg">
+            {% for f in fournisseurs %}
+            <div class="px-3 py-2 text-sm">
+                <p class="font-medium text-gray-900">{{ f.nom }}{% if f.reference %} <span class="font-normal text-gray-500">· n° {{ f.reference }}</span>{% endif %}</p>
+                <p class="text-xs text-gray-500">
+                    {{ f.immeuble.nom|default:"Bien non précisé" }} · {{ f.get_destination_display }}{% if f.cle_repartition %} ({{ f.cle_repartition.nom }}){% endif %}{% if f.type_charge_fiscale %} · {{ f.get_type_charge_fiscale_display }}{% endif %}
+                    · {{ f.nombre_factures }} facture{{ f.nombre_factures|pluralize }}{% if f.derniere_facture %}, dernière du {{ f.derniere_facture|date:"d/m/Y" }}{% endif %}
+                </p>
+                {% if f.notes %}<p class="text-xs text-gray-700 mt-0.5">{{ f.notes }}</p>{% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-sm text-gray-500">Aucun pour l'instant : la liste se remplit au fil des factures classées.</p>
+        {% endif %}
+    </div>
+</div>
+
+<script>
+    // Dès qu'une photo est prise ou un fichier choisi, on l'envoie.
+    document.querySelectorAll('[data-envoi]').forEach(function (champ) {
+        champ.addEventListener('change', function () {
+            if (!champ.files.length) return;
+            document.getElementById('envoi-en-cours').classList.remove('hidden');
+            champ.form.submit();
+        });
+    });
+</script>
+{% endblock %}
