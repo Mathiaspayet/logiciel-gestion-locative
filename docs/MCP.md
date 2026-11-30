@@ -41,6 +41,8 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 - « Montre-moi les dossiers des archives, on va choisir celui de chaque bien. »
 - « Traite mes factures. » (après les avoir photographiées dans la page Factures)
 - « Vérifie mon relevé de novembre. » (après l'avoir déposé dans la page Factures)
+- « Envoie la quittance de novembre à la locataire de l'appartement A1. »
+- « Active la quittance automatique pour tous les baux en cours. »
 
 ## Ce que Claude peut faire (outils)
 
@@ -61,6 +63,9 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 | `memoriser_fournisseur` | corriger la mémoire d'un fournisseur (bien, n° de contrat, habitudes) |
 | `operations_attendues` | loyers, régularisations, échéances de crédit et dépenses attendus sur une période |
 | `classer_document` | marquer un document traité (relevé, courrier…) avec un résumé, et l'archiver si besoin |
+| `envoyer_quittance` | envoyer tout de suite une quittance par e-mail au locataire (après votre accord) |
+| `regler_quittance_automatique` | cocher ou décocher la quittance automatique d'un bail |
+| `lister_envois` | journal des e-mails envoyés, réglages d'envoi, prochains envois |
 
 Dans Claude, chaque outil peut être réglé sur *Toujours autoriser*, *Demander* ou
 *Bloqué* (page du connecteur → permissions des outils). Conseil : laissez
@@ -120,6 +125,37 @@ la copie archivée) et ce que Claude a retenu de chaque fournisseur.
    marque ensuite le relevé comme traité, avec le résumé du constat
    (`classer_document`), et en range une copie dans le dossier d'un bien si vous
    le souhaitez.
+
+## E-mails : quittances automatiques et rappels
+
+L'application envoie elle-même des e-mails **depuis votre Gmail**, même quand
+vous ne parlez pas à Claude (planificateur intégré) :
+
+- **Quittances automatiques** : pour chaque bail dont la case « Quittance
+  automatique par e-mail » est cochée (fiche du bail → Modifier, ou demande à
+  Claude), la quittance de la période en cours part le **jour choisi du mois**
+  (le 5 par défaut), au(x) locataire(s), avec une **copie cachée** pour vous, et
+  une copie PDF dans le dossier d'archives du bien. Jamais deux fois la même
+  période ; si le NAS était éteint, l'envoi est rattrapé dans les 10 jours. Le
+  montant est au prorata en cas d'entrée, de sortie ou de révision.
+- **Rappels** : chaque semaine (le lundi par défaut), un récapitulatif des
+  points à traiter (révision de loyer possible, régularisation annuelle à faire,
+  fin de bail proche, factures en attente, sauvegarde en panne, e-mail non
+  parti…), seulement s'il y en a.
+
+Réglage (une fois), page **Réglages → E-mails** :
+
+1. La validation en deux étapes doit être active sur le compte Google.
+2. Sur <https://myaccount.google.com/apppasswords>, créez un mot de passe
+   d'application nommé « Gestion locative » : Google affiche 16 lettres.
+3. Dans Réglages, indiquez l'adresse Gmail, votre nom (signature), collez les
+   16 lettres, **Enregistrer**, puis **Envoyer un e-mail de test**.
+
+Le mot de passe est enregistré **chiffré** avec la clé secrète de l'application
+(`DJANGO_SECRET_KEY` du `.env`) : les sauvegardes de la base ne permettent pas de
+le lire. Il ne sert qu'à envoyer des e-mails et se révoque à tout moment sur la
+même page Google. Chaque envoi, réussi ou non, est visible dans « Derniers
+envois » ; un échec est réessayé (3 fois au plus) et signalé dans les alertes.
 
 ## Archives du NAS : ce que l'application a le droit de faire
 

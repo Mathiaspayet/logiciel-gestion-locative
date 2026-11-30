@@ -118,6 +118,9 @@ class Bail(models.Model):
     date_fin = models.DateField(null=True, blank=True, verbose_name="Date de sortie")
     depot_garantie = models.DecimalField(max_digits=8, decimal_places=2, default=0.00, verbose_name="Dépôt de garantie")
     actif = models.BooleanField(default=True)
+    quittance_auto = models.BooleanField(
+        default=False, verbose_name="Quittance automatique par e-mail",
+        help_text="Envoyée chaque période au(x) locataire(s), le jour choisi dans Réglages.")
 
     # Gestion de la TVA
     soumis_tva = models.BooleanField(default=False, verbose_name="Soumis à la TVA")
@@ -964,6 +967,20 @@ class JetonOAuth(models.Model):
 # Préférés au fichier .env : modifiables depuis l'application, sans redémarrage.
 # =============================================================================
 
+JOURS_SEMAINE = [(0, 'Lundi'), (1, 'Mardi'), (2, 'Mercredi'), (3, 'Jeudi'), (4, 'Vendredi'),
+                 (5, 'Samedi'), (6, 'Dimanche')]
+
+# Texte des e-mails de quittance, modifiable dans Réglages. Entre accolades :
+# remplacé à l'envoi (voir core/envois.py).
+MESSAGE_QUITTANCE = (
+    "Bonjour {prenoms},\n\n"
+    "Veuillez trouver ci-joint la quittance de loyer du {periode} pour le logement {logement}, "
+    "d'un montant de {montant}.\n\n"
+    "Bien cordialement,\n"
+    "{signature}"
+)
+
+
 class Reglages(models.Model):
     sauvegarde_active = models.BooleanField(default=True, verbose_name="Sauvegarde automatique")
     sauvegarde_heure = models.TimeField(default=time(3, 0), verbose_name="Heure de la sauvegarde")
@@ -974,6 +991,28 @@ class Reglages(models.Model):
     sauvegarde_derniere_tentative = models.DateTimeField(null=True, blank=True)
     sauvegarde_derniere_reussite = models.DateTimeField(null=True, blank=True)
     sauvegarde_dernier_message = models.TextField(blank=True)
+
+    # E-mails (core/envois.py) : envoyés depuis la boîte Gmail de la personne.
+    email_adresse = models.EmailField(blank=True, verbose_name="Adresse Gmail d'envoi")
+    email_nom_expediteur = models.CharField(max_length=100, blank=True, verbose_name="Nom de l'expéditeur")
+    # Mot de passe d'application, chiffré avec la clé secrète (envois.chiffrer).
+    email_mot_de_passe = models.TextField(blank=True)
+    email_serveur = models.CharField(max_length=100, default='smtp.gmail.com', verbose_name="Serveur d'envoi")
+    email_port = models.PositiveIntegerField(default=587, verbose_name="Port")
+    envois_heure = models.TimeField(default=time(8, 0), verbose_name="Heure des envois")
+    quittances_jour = models.PositiveSmallIntegerField(
+        default=5, validators=[MinValueValidator(1), MaxValueValidator(28)],
+        verbose_name="Jour d'envoi des quittances", help_text="Jour du mois (1 à 28).")
+    quittances_copie = models.BooleanField(default=True, verbose_name="Recevoir une copie cachée")
+    quittances_archiver = models.BooleanField(default=True, verbose_name="Archiver les quittances envoyées")
+    quittances_message = models.TextField(default=MESSAGE_QUITTANCE, verbose_name="Message des quittances")
+    rappels_actifs = models.BooleanField(default=True, verbose_name="Récapitulatif hebdomadaire des rappels")
+    rappels_jour = models.PositiveSmallIntegerField(default=0, choices=JOURS_SEMAINE, verbose_name="Jour des rappels")
+    rappels_dernier_envoi = models.DateTimeField(null=True, blank=True)
+    rappels_derniere_tentative = models.DateTimeField(null=True, blank=True)
+    # Adresse publique de l'application (liens dans les e-mails), notée à la
+    # visite de la page Réglages.
+    adresse_publique = models.URLField(blank=True)
 
     class Meta:
         verbose_name = "Réglages"
@@ -1093,3 +1132,31 @@ def fichier_encore_utilise(nom, sauf=None):
         if requete.exists():
             return True
     return False
+
+
+class EnvoiEmail(models.Model):
+    """Journal des e-mails envoyés (ou tentés) par l'application."""
+    TYPE_CHOICES = [
+        ('QUITTANCE', 'Quittance'),
+        ('RAPPELS', 'Rappels'),
+        ('TEST', 'Test'),
+    ]
+
+    cree_le = models.DateTimeField(auto_now_add=True)
+    type_envoi = models.CharField(max_length=20, choices=TYPE_CHOICES)
+    bail = models.ForeignKey(Bail, on_delete=models.SET_NULL, null=True, blank=True, related_name='envois')
+    periode = models.DateField(null=True, blank=True, help_text="Début de la période (quittances)")
+    destinataires = models.TextField(blank=True)
+    sujet = models.CharField(max_length=300, blank=True)
+    reussi = models.BooleanField(default=False)
+    erreur = models.TextField(blank=True)
+    automatique = models.BooleanField(default=False)
+    chemin_archive = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        verbose_name = "Envoi d'e-mail"
+        verbose_name_plural = "Envois d'e-mails"
+        ordering = ['-cree_le']
+
+    def __str__(self):
+        return f"{self.get_type_envoi_display()} {self.sujet} ({'envoyé' if self.reussi else 'échec'})"

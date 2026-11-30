@@ -3,6 +3,7 @@ import logging
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
@@ -1465,13 +1466,19 @@ def archives_fichier_view(request):
 
 @login_required
 def reglages_view(request):
-    """Réglages : connexions de Claude, archives du NAS, sauvegardes."""
-    from core import archives, oauth, sauvegardes
-    from core.forms import ReglagesSauvegardeForm
-    from core.models import JetonOAuth, Reglages
+    """Réglages : connexions de Claude, e-mails, sauvegardes, archives du NAS."""
+    from core import archives, envois, oauth, sauvegardes
+    from core.forms import ReglagesEmailForm, ReglagesSauvegardeForm
+    from core.models import EnvoiEmail, JetonOAuth, Reglages
 
     reglages = Reglages.charger()
+    # Adresse publique de l'application, pour les liens des e-mails de rappel.
+    adresse = oauth.url_base(request)
+    if not settings.DEBUG and reglages.adresse_publique != adresse:
+        reglages.adresse_publique = adresse
+        reglages.save(update_fields=['adresse_publique'])
     form_sauvegarde = ReglagesSauvegardeForm(instance=reglages)
+    form_email = ReglagesEmailForm(instance=reglages)
 
     if request.method == 'POST':
         if request.POST.get('retirer_connexion'):
@@ -1481,6 +1488,24 @@ def reglages_view(request):
         if 'sauvegarder_maintenant' in request.POST:
             reussite, message = sauvegardes.executer(reglages)
             (messages.success if reussite else messages.error)(request, message)
+            return redirect('app_reglages')
+        if 'enregistrer_email' in request.POST:
+            form_email = ReglagesEmailForm(request.POST, instance=reglages)
+            if form_email.is_valid():
+                form_email.save()
+                messages.success(request, "Réglages des e-mails enregistrés.")
+                return redirect('app_reglages')
+        if 'tester_email' in request.POST:
+            envoi = envois.envoyer_test(reglages)
+            if envoi.reussi:
+                messages.success(request, f"E-mail de test envoyé à {reglages.email_adresse} : vérifiez votre boîte.")
+            else:
+                messages.error(request, envoi.erreur)
+            return redirect('app_reglages')
+        if 'oublier_mot_de_passe' in request.POST:
+            reglages.email_mot_de_passe = ''
+            reglages.save(update_fields=['email_mot_de_passe'])
+            messages.success(request, "Mot de passe d'envoi effacé : plus aucun e-mail ne partira.")
             return redirect('app_reglages')
         if 'enregistrer_sauvegarde' in request.POST:
             form_sauvegarde = ReglagesSauvegardeForm(request.POST, instance=reglages)
@@ -1499,6 +1524,14 @@ def reglages_view(request):
         'sauvegardes_disponibles': sauvegardes.disponible(),
         'sauvegardes': sauvegardes.lister()[:60],
         'alerte_sauvegarde': sauvegardes.alerte(reglages),
+        'form_email': form_email,
+        'email_configure': envois.configure(reglages),
+        'cle_secrete_publique': envois.cle_secrete_publique(),
+        'envois': EnvoiEmail.objects.select_related('bail__local__immeuble')[:15],
+        'quittances_auto': [
+            {'bail': b, 'prochain': envois.prochaine_quittance(b, reglages)}
+            for b in Bail.objects.filter(quittance_auto=True, actif=True).select_related('local__immeuble')
+        ],
     })
 
 

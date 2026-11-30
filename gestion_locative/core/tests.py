@@ -1374,6 +1374,7 @@ class McpConnexionTests(McpFixture):
             "preparer_document", "explorer_archives", "definir_dossier_archives",
             "lister_pieces_a_traiter", "lire_piece", "classer_facture", "ignorer_piece", "memoriser_fournisseur",
             "operations_attendues", "classer_document",
+            "envoyer_quittance", "regler_quittance_automatique", "lister_envois",
         })
 
     def test_renouvellement_du_jeton(self):
@@ -2109,3 +2110,197 @@ class ReleveBancaireTests(FacturesFixture):
         autre = self.releve("releve_decembre.csv", RELEVE_CSV + b"10/12/2026;VIR;;650,00\r\n")
         erreur, resultat = self.outil(self.jeton, "classer_document", piece_id=autre.pk, resume="Rien à signaler")
         self.assertIsNone(resultat["archive"])
+
+
+
+# ─── E-mails : quittances automatiques et rappels ────────────────────────────
+
+import smtplib  # noqa: E402
+
+from django.core import mail  # noqa: E402
+
+from core import envois, planificateur  # noqa: E402
+from core.models import EnvoiEmail, Reglages  # noqa: E402
+
+
+class EmailsTests(McpFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.jeton = self.connecter()["access_token"]
+        self.prefs = Reglages.charger()
+        self.prefs.sauvegarde_active = False
+        self.prefs.rappels_actifs = False
+        self.prefs.save()
+        self.periode = self.aujourd_hui.replace(day=1)
+
+    def configurer(self):
+        self.prefs.email_adresse = "bailleur@example.com"
+        self.prefs.email_nom_expediteur = "Le Bailleur"
+        self.prefs.email_mot_de_passe = envois.chiffrer("abcdabcdabcdabcd")
+        self.prefs.save()
+
+    def moment(self, decalage=datetime.timedelta(0)):
+        return envois.date_prevue(self.prefs, self.periode) + decalage
+
+    def test_reglages_et_mot_de_passe_chiffre(self):
+        self.client.force_login(self.user)
+        page = self.client.get("/app/reglages/")
+        self.assertContains(page, "mot de passe d'application Google")
+        # Adresse sans mot de passe : refusée
+        donnees = {"enregistrer_email": "1", "email_adresse": "bailleur@example.com", "email_nom_expediteur": "",
+                   "mot_de_passe": "", "email_serveur": "smtp.gmail.com", "email_port": "587",
+                   "envois_heure": "08:00", "quittances_jour": "5", "quittances_copie": "on",
+                   "quittances_message": "Bonjour {prenoms}", "rappels_actifs": "on", "rappels_jour": "0"}
+        self.assertContains(self.client.post("/app/reglages/", donnees), "Indiquez le mot de passe")
+
+        self.client.post("/app/reglages/", {**donnees, "mot_de_passe": "abcd efgh ijkl mnop"})
+        self.prefs.refresh_from_db()
+        self.assertNotIn("abcdefghijklmnop", self.prefs.email_mot_de_passe)  # chiffré
+        self.assertEqual(envois.dechiffrer(self.prefs.email_mot_de_passe), "abcdefghijklmnop")
+        # Enregistrer sans retaper le mot de passe le garde
+        self.client.post("/app/reglages/", {**donnees, "quittances_jour": "10"})
+        self.prefs.refresh_from_db()
+        self.assertEqual((self.prefs.quittances_jour, envois.dechiffrer(self.prefs.email_mot_de_passe)),
+                         (10, "abcdefghijklmnop"))
+
+        reponse = self.client.post("/app/reglages/", {"tester_email": "1"}, follow=True)
+        self.assertContains(reponse, "E-mail de test envoyé")
+        self.assertEqual(mail.outbox[0].to, ["bailleur@example.com"])
+        self.assertTrue(EnvoiEmail.objects.get(type_envoi="TEST").reussi)
+
+        self.client.post("/app/reglages/", {"oublier_mot_de_passe": "1"})
+        self.prefs.refresh_from_db()
+        self.assertEqual(self.prefs.email_mot_de_passe, "")
+
+    def test_mot_de_passe_illisible_si_la_cle_change(self):
+        jeton = envois.chiffrer("secret")
+        with override_settings(SECRET_KEY="une-autre-cle-secrete-0123456789"):
+            with self.assertRaises(envois.ErreurEnvoi):
+                envois.dechiffrer(jeton)
+
+    def test_quittance_automatique_le_jour_prevu(self):
+        self.configurer()
+        dossier = self.archives / "Residence A" / "Factures"
+        self.immeuble.dossier_archives = "Residence A/Factures"
+        self.immeuble.save()
+        self.bail.quittance_auto = True
+        self.bail.save()
+
+        planificateur.tour(self.moment(-datetime.timedelta(minutes=1)))
+        self.assertEqual(len(mail.outbox), 0)  # pas encore l'heure
+
+        planificateur.tour(self.moment(datetime.timedelta(minutes=1)))
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual((message.to, message.bcc), (["claire@example.com"], ["bailleur@example.com"]))
+        self.assertIn("Quittance de loyer", message.subject)
+        self.assertIn("650,00 €", message.body)
+        self.assertIn("Bonjour Claire", message.body)
+        nom, contenu, type_mime = message.attachments[0]
+        self.assertTrue(contenu.startswith(b"%PDF"))
+        envoi = EnvoiEmail.objects.get()
+        self.assertTrue(envoi.reussi and envoi.automatique)
+        self.assertTrue((dossier / Path(envoi.chemin_archive).name).exists())
+
+        # Jamais deux fois la même période ; pas d'envoi tardif au-delà du rattrapage
+        planificateur.tour(self.moment(datetime.timedelta(hours=2)))
+        self.assertEqual(len(mail.outbox), 1)
+        EnvoiEmail.objects.all().delete()
+        self.assertEqual(envois.quittances_a_envoyer(self.prefs, self.moment(datetime.timedelta(days=11))), [])
+
+    def test_echec_visible_et_nouvel_essai_plus_tard(self):
+        self.configurer()
+        self.bail.quittance_auto = True
+        self.bail.save()
+        refus = smtplib.SMTPAuthenticationError(535, b"refus")
+
+        def tour_a(decalage):
+            envois.tour(self.prefs, self.moment(decalage))
+            # Le journal note l'heure réelle : on la ramène à l'heure simulée.
+            EnvoiEmail.objects.filter(cree_le__gt=self.moment(decalage)).update(cree_le=self.moment(decalage))
+
+        with mock.patch("django.core.mail.EmailMessage.send", side_effect=refus):
+            envois.tour(self.prefs, self.moment(datetime.timedelta(minutes=1)))
+            self.assertIn("Gmail refuse", EnvoiEmail.objects.get().erreur)
+            erreur, alertes = self.outil(self.jeton, "lister_alertes")
+            self.assertIn("email", {a["type"] for a in alertes["alertes"]})
+            EnvoiEmail.objects.update(cree_le=self.moment(datetime.timedelta(minutes=1)))
+            tour_a(datetime.timedelta(minutes=2))  # pause après un échec
+            self.assertEqual(EnvoiEmail.objects.count(), 1)
+            for heures in (7, 14, 21):
+                tour_a(datetime.timedelta(hours=heures))
+            self.assertEqual(EnvoiEmail.objects.count(), 3)  # 3 essais au plus
+        # Réussite plus tard (envoi à la demande) : l'alerte disparaît
+        erreur, resultat = self.outil(self.jeton, "envoyer_quittance", bail_id=self.bail.pk,
+                                      mois=self.periode.strftime("%Y-%m"))
+        self.assertFalse(erreur, resultat)
+        erreur, alertes = self.outil(self.jeton, "lister_alertes")
+        self.assertNotIn("email", {a["type"] for a in alertes["alertes"]})
+
+    def test_sans_email_de_locataire(self):
+        self.configurer()
+        Occupant.objects.update(email="")
+        envoi = envois.envoyer_quittance(self.bail, self.periode, self.prefs)
+        self.assertFalse(envoi.reussi)
+        self.assertIn("Aucun e-mail de locataire", envoi.erreur)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_rappels_hebdomadaires(self):
+        self.configurer()
+        self.prefs.rappels_actifs = True
+        self.prefs.rappels_jour = self.aujourd_hui.weekday()
+        self.prefs.save()
+        neuf_heures = timezone.make_aware(datetime.datetime.combine(self.aujourd_hui, datetime.time(9, 0)))
+        self.assertTrue(envois.rappels_dus(self.prefs, neuf_heures))
+        envois.tour(self.prefs, neuf_heures)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("point(s) à traiter", mail.outbox[0].subject)
+        self.assertIn("révision possible", mail.outbox[0].body)
+        self.assertFalse(envois.rappels_dus(self.prefs, neuf_heures + datetime.timedelta(hours=3)))
+        self.assertTrue(envois.rappels_dus(self.prefs, neuf_heures + datetime.timedelta(days=7)))
+
+    def test_outils_du_connecteur(self):
+        erreur, resultat = self.outil(self.jeton, "regler_quittance_automatique", bail_id=self.bail.pk, actif=True)
+        self.assertFalse(erreur, resultat)
+        self.assertIn("pas encore réglé", resultat["remarques"][0])
+        self.bail.refresh_from_db()
+        self.assertTrue(self.bail.quittance_auto)
+        erreur, alertes = self.outil(self.jeton, "lister_alertes")
+        self.assertIn("e-mails n'est pas réglé", " ".join(a["message"] for a in alertes["alertes"]))
+        erreur, message = self.outil(self.jeton, "envoyer_quittance", bail_id=self.bail.pk, mois="2026-01")
+        self.assertTrue(erreur)
+
+        self.configurer()
+        erreur, resultat = self.outil(self.jeton, "envoyer_quittance", bail_id=self.bail.pk,
+                                      mois=self.periode.strftime("%Y-%m"))
+        self.assertFalse(erreur, resultat)
+        self.assertEqual(mail.outbox[0].to, ["claire@example.com"])
+        erreur, journal = self.outil(self.jeton, "lister_envois")
+        self.assertTrue(journal["envoi_regle"])
+        self.assertEqual(journal["baux_en_quittance_automatique"][0]["bail_id"], self.bail.pk)
+        self.assertTrue(journal["envois"][0]["envoye"])
+        erreur, bail = self.outil(self.jeton, "lire_bail", bail_id=self.bail.pk)
+        self.assertTrue(bail["quittance_automatique"])
+
+        self.client.force_login(self.user)
+        self.assertContains(self.client.get("/app/reglages/"), "prochain envoi le")
+        self.assertContains(self.client.get(f"/app/baux/{self.bail.pk}/modifier/"), "quittance_auto")
+
+    def test_alertes_fin_de_bail_et_regularisation_annuelle(self):
+        annee = self.aujourd_hui.year - 1
+        cle = CleRepartition.objects.create(immeuble=self.immeuble, nom="Eau")
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=cle, date=date(annee, 6, 1),
+                               libelle="Eau", montant=Decimal("300"))
+        self.bail.date_fin = self.aujourd_hui + timedelta(days=30)
+        self.bail.save()
+        erreur, alertes = self.outil(self.jeton, "lister_alertes")
+        types = {a["type"] for a in alertes["alertes"]}
+        self.assertIn("fin_de_bail", types)
+        self.assertIn("regularisation_annuelle", types)
+
+        Regularisation.objects.create(bail=self.bail, date_debut=date(annee, 1, 1), date_fin=date(annee, 12, 31),
+                                      montant_reel=Decimal("300"), montant_provisions=Decimal("600"),
+                                      solde=Decimal("-300"), payee=True)
+        erreur, alertes = self.outil(self.jeton, "lister_alertes")
+        self.assertNotIn("regularisation_annuelle", {a["type"] for a in alertes["alertes"]})

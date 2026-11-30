@@ -3,8 +3,9 @@ Planificateur de l'application : lance les tâches à heure fixe.
 
 Il tourne dans un processus à part, démarré avec le conteneur
 (docker-entrypoint.sh → « manage.py planificateur »), et se réveille chaque
-minute. Aujourd'hui : la sauvegarde de chaque nuit. Ses réglages (heure,
-activation) sont dans la page Réglages.
+minute. Il lance la sauvegarde de chaque nuit, les quittances automatiques et
+le récapitulatif hebdomadaire des rappels (core/envois.py). Leurs réglages sont
+dans la page Réglages.
 
 Si le NAS était éteint à l'heure prévue, la sauvegarde est faite au
 redémarrage (rattrapage) ; une seule tentative par échéance.
@@ -14,7 +15,7 @@ import logging
 
 from django.utils import timezone
 
-from . import sauvegardes
+from . import envois, sauvegardes
 from .models import Reglages
 
 journal = logging.getLogger(__name__)
@@ -42,3 +43,8 @@ def tour(maintenant=None):
     reglages = Reglages.charger()
     if sauvegarde_due(reglages, maintenant):
         sauvegardes.executer(reglages)
+    # Une erreur dans les envois ne doit pas empêcher la sauvegarde (ni l'inverse).
+    try:
+        envois.tour(Reglages.charger(), maintenant)
+    except Exception:  # noqa: BLE001
+        journal.exception("Erreur pendant les envois d'e-mails")

@@ -45,6 +45,9 @@ INSTRUCTIONS = (
     "fournisseur). Demander l'accord pour un fournisseur nouveau ou un classement incertain. "
     "Relevé bancaire (même page, PDF ou CSV) : lire_piece, operations_attendues sur la période du relevé, "
     "comparer, faire le point avec la personne, puis classer_document. "
+    "E-mails : l'application envoie elle-même les quittances automatiques (case du bail, "
+    "regler_quittance_automatique) et un récapitulatif hebdomadaire des alertes ; envoyer_quittance "
+    "envoie une quittance au locataire après accord explicite ; lister_envois montre le journal. "
     "Annoncer clairement chaque document produit et chaque modification faite."
 )
 

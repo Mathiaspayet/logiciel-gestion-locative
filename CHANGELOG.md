@@ -1,5 +1,26 @@
 # Changelog - Gestion Locative
 
+## [2026-11-30] - Quittances automatiques et rappels par e-mail
+
+- **Envoi depuis Gmail** (`core/envois.py`), réglé dans la page Réglages :
+  adresse, signature, mot de passe d'application Google **chiffré** avec la clé
+  secrète (`cryptography`), heure des envois, e-mail de test, journal des envois.
+- **Quittances automatiques** : case « Quittance automatique par e-mail » sur le
+  bail ; envoi le jour choisi du mois (5 par défaut), copie cachée, archivage
+  dans le dossier du bien, message modifiable ; rattrapage 10 jours, jamais deux
+  fois la même période, 3 essais au plus en cas d'échec.
+- **Rappels hebdomadaires** : récapitulatif des alertes, envoyé seulement s'il
+  y en a.
+- **Nouvelles alertes** (aussi pour Claude) : régularisation annuelle des
+  charges à faire, fin de bail dans les 60 jours, e-mail non envoyé, quittances
+  automatiques cochées sans envoi réglé.
+- **Outils du connecteur** : `envoyer_quittance`, `regler_quittance_automatique`,
+  `lister_envois` ; `lire_bail` indique la quittance automatique et les derniers
+  envois.
+- Planificateur : lance aussi les envois ; une erreur dans l'un n'empêche pas
+  la sauvegarde.
+- 8 tests (121 au total).
+
 ## [2026-11-30] - Vérification du relevé bancaire par Claude
 
 - Relevé déposé dans la page Factures, en **PDF ou CSV** (export de la banque,
