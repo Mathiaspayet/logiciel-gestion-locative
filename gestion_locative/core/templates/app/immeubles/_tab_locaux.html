@@ -45,6 +45,9 @@
                 <button hx-get="{% url 'app_bail_create' local_pk=data.local.pk %}"
                         hx-target="#modal-content" hx-swap="innerHTML"
                         class="text-sm text-green-600 hover:text-green-800">+ Creer un bail</button>
+                {% if data.autre_bail %}
+                <a href="{% url 'app_bail_detail' pk=data.autre_bail.pk %}" class="text-sm text-blue-600 hover:text-blue-800">{{ data.autre_bail_libelle }}</a>
+                {% endif %}
                 {% endif %}
                 <button hx-get="{% url 'app_local_edit' pk=data.local.pk %}"
                         hx-target="#modal-content" hx-swap="innerHTML"
@@ -96,6 +99,9 @@
                         <button hx-get="{% url 'app_bail_create' local_pk=data.local.pk %}"
                                 hx-target="#modal-content" hx-swap="innerHTML"
                                 class="text-sm text-green-600 hover:text-green-800 mr-2">+ Bail</button>
+                        {% if data.autre_bail %}
+                        <a href="{% url 'app_bail_detail' pk=data.autre_bail.pk %}" class="text-sm text-blue-600 hover:text-blue-800 mr-2">{{ data.autre_bail_libelle }}</a>
+                        {% endif %}
                         {% endif %}
                         <button hx-get="{% url 'app_local_edit' pk=data.local.pk %}"
                                 hx-target="#modal-content" hx-swap="innerHTML"

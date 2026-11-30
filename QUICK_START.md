@@ -8,7 +8,7 @@
 
 **Quoi** : Application de gestion locative professionnelle pour propriétaires français.
 
-**Stack** : Django 6.0 + Python 3.14 + SQLite + ReportLab + HTMX + Tailwind CSS
+**Stack** : Django 5.2 LTS + Python 3.11 (Docker) + SQLite + ReportLab + HTMX + Tailwind CSS
 
 **Utilisateurs** : Propriétaires/Gestionnaires immobiliers (SCI, particuliers)
 

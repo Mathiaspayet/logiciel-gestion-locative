@@ -10,13 +10,14 @@ from django.core.exceptions import ValidationError
 from django.core.cache import cache
 from django.db import transaction
 from django.shortcuts import render, redirect, get_object_or_404, resolve_url
+from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from django import forms as django_forms
-from django.http import HttpResponse
+from django.http import HttpResponse, Http404
 
 from core.models import (
-    Immeuble, Local, Bail, BailTarification, Occupant,
+    Immeuble, Local, Bail, Occupant,
     Regularisation, EstimationValeur, CreditImmobilier,
     CleRepartition, QuotePart, Depense, Consommation, Ajustement,
 )
@@ -31,13 +32,38 @@ from core.patrimoine_calculators import (
     FiscaliteCalculator, CreditGenerator,
 )
 
-from core.views import generer_periodes_disponibles
+from core.views import generer_periodes_disponibles, annee_demandee
 
 logger = logging.getLogger(__name__)
 
 # Hypothese de revalorisation du patrimoine utilisee par la projection a 10 ans.
 # Affichee telle quelle sur le graphique : ce n'est pas une donnee mesuree.
 TAUX_REVALORISATION_ANNUEL = Decimal('1.02')
+
+
+# Onglets existants : toute autre valeur dans l'adresse renvoie une page 404
+# (et non une erreur 500 « gabarit introuvable »).
+ONGLETS_IMMEUBLE = ('general', 'locaux', 'finances', 'consommations', 'estimations')
+ONGLETS_BAIL = ('info', 'occupants', 'regularisations', 'documents')
+
+
+def _onglet_actif(request, onglets, defaut):
+    """Onglet demande par ?tab=, s'il existe."""
+    onglet = request.GET.get('tab', defaut)
+    return onglet if onglet in onglets else defaut
+
+
+def _parent_fixe(form, nom_champ):
+    """Le parent (immeuble, bail, local, cle) d'un objet vient de l'adresse de la page.
+
+    Le champ est cache ET desactive : Django ignore alors la valeur envoyee par le
+    navigateur et garde celle du serveur (initial a la creation, instance a la
+    modification). Un champ cache modifie a la main ne peut donc pas rattacher
+    l'objet a un autre parent.
+    """
+    champ = form.fields[nom_champ]
+    champ.widget = django_forms.HiddenInput()
+    champ.disabled = True
 
 
 # Limitation des tentatives de connexion (M-04)
@@ -101,7 +127,13 @@ def _url_de_redirection(request):
 
 
 def logout_view(request):
-    """Déconnexion."""
+    """Déconnexion (POST uniquement).
+
+    Un simple lien (GET) pourrait etre declenche par une autre page a l'insu de
+    l'utilisateur ; on exige donc un formulaire avec jeton CSRF.
+    """
+    if request.method != 'POST':
+        return redirect('app_dashboard')
     logout(request)
     return redirect('app_login')
 
@@ -121,7 +153,7 @@ def dashboard_view(request):
     total_valeur = Decimal('0')
     total_crd = Decimal('0')
     total_cashflow = Decimal('0')
-    annee = date.today().year
+    annee = timezone.localdate().year
 
     for immeuble in immeubles:
         valeur = PatrimoineCalculator.get_valeur_actuelle(immeuble)
@@ -170,7 +202,7 @@ def depense_quick_add_view(request):
             messages.success(request, f'Depense "{depense.libelle}" enregistree ({depense.montant} \u20ac).')
             return redirect('app_dashboard')
     else:
-        form = DepenseQuickForm(initial={'date': date.today()})
+        form = DepenseQuickForm(initial={'date': timezone.localdate()})
 
     return render(request, 'app/depenses/quick_add.html', {'form': form})
 
@@ -192,7 +224,7 @@ def immeuble_detail_view(request, pk):
         pk=pk,
     )
 
-    annee = date.today().year
+    annee = timezone.localdate().year
     valeur = PatrimoineCalculator.get_valeur_actuelle(immeuble)
     crd = PatrimoineCalculator.get_capital_restant_du(immeuble)
 
@@ -206,7 +238,7 @@ def immeuble_detail_view(request, pk):
         'rendement_net': RentabiliteCalculator.get_rendement_net(immeuble),
         'cashflow': RentabiliteCalculator.get_cashflow_mensuel(immeuble),
         'taux_occupation': RatiosCalculator.get_taux_occupation(immeuble, annee),
-        'active_tab': request.GET.get('tab', 'general'),
+        'active_tab': _onglet_actif(request, ONGLETS_IMMEUBLE, 'general'),
     }
 
     return render(request, 'app/immeubles/detail.html', context)
@@ -215,6 +247,8 @@ def immeuble_detail_view(request, pk):
 @login_required
 def immeuble_tab_view(request, pk, tab):
     """Rendu partiel d'un onglet immeuble (HTMX)."""
+    if tab not in ONGLETS_IMMEUBLE:
+        raise Http404("Onglet inconnu")
     immeuble = get_object_or_404(
         Immeuble.objects.select_related('proprietaire').prefetch_related(
             'locaux__baux__tarifications',
@@ -230,7 +264,8 @@ def immeuble_tab_view(request, pk, tab):
         pk=pk,
     )
 
-    annee = date.today().year
+    aujourd_hui = timezone.localdate()
+    annee = aujourd_hui.year
     context = {
         'immeuble': immeuble,
         'valeur': PatrimoineCalculator.get_valeur_actuelle(immeuble),
@@ -247,14 +282,29 @@ def immeuble_tab_view(request, pk, tab):
     if tab == 'locaux':
         locaux_data = []
         for local in immeuble.locaux.all():
-            bail_actif = local.baux.filter(actif=True).first()
+            # Meme definition du « bail en cours » que les calculs financiers.
+            bail_actif = local.bail_en_cours(aujourd_hui)
             locataire = None
             if bail_actif:
-                locataire = bail_actif.occupants.filter(role='LOCATAIRE').first()
+                locataire = next(
+                    (o for o in bail_actif.occupants.all() if o.role == 'LOCATAIRE'), None
+                )
+            # Local vacant : on garde un acces au bail a venir (pour preparer
+            # l'entree) ou au dernier bail termine (solde de tout compte...).
+            autre_bail, autre_bail_libelle = None, ''
+            if not bail_actif:
+                baux = sorted(local.baux.all(), key=lambda b: b.date_debut, reverse=True)
+                if baux:
+                    autre_bail = baux[0]
+                    autre_bail_libelle = (
+                        'Bail a venir' if autre_bail.date_debut > aujourd_hui else 'Dernier bail'
+                    )
             locaux_data.append({
                 'local': local,
                 'bail_actif': bail_actif,
                 'locataire': locataire,
+                'autre_bail': autre_bail,
+                'autre_bail_libelle': autre_bail_libelle,
             })
         context['locaux_data'] = locaux_data
     elif tab == 'finances':
@@ -294,7 +344,7 @@ def bail_detail_view(request, pk):
         'bail': bail,
         'locataire': locataire,
         'tarif': tarif,
-        'active_tab': request.GET.get('tab', 'info'),
+        'active_tab': _onglet_actif(request, ONGLETS_BAIL, 'info'),
     }
 
     return render(request, 'app/baux/detail.html', context)
@@ -303,6 +353,8 @@ def bail_detail_view(request, pk):
 @login_required
 def bail_tab_view(request, pk, tab):
     """Rendu partiel d'un onglet bail (HTMX)."""
+    if tab not in ONGLETS_BAIL:
+        raise Http404("Onglet inconnu")
     bail = get_object_or_404(
         Bail.objects.select_related('local__immeuble__proprietaire').prefetch_related(
             'tarifications',
@@ -357,46 +409,72 @@ def _modal_success(redirect_url=None):
     return resp
 
 
+def _formulaire_modal(request, form_class, titre, action_url, *, instance=None,
+                      parent=None, initial=None, form_kwargs=None, redirection=None):
+    """Affiche puis traite un formulaire de creation / modification dans la modale HTMX.
+
+    Args:
+        parent: tuple (nom_du_champ, objet) — le parent vient de l'adresse de la
+            page et ne peut pas etre change depuis le formulaire (voir _parent_fixe).
+        initial: valeurs pre-remplies a la creation.
+        form_kwargs: arguments propres au formulaire (ex : immeuble=... pour
+            limiter les listes deroulantes).
+        redirection: fonction objet -> URL a ouvrir apres l'enregistrement
+            (par defaut : rechargement de la page courante).
+    """
+    initial = dict(initial or {})
+    if parent and instance is None:
+        initial[parent[0]] = parent[1]
+    form = form_class(
+        request.POST if request.method == 'POST' else None,
+        instance=instance, initial=initial, **(form_kwargs or {}),
+    )
+    if parent:
+        _parent_fixe(form, parent[0])
+
+    if request.method == 'POST' and form.is_valid():
+        objet = form.save()
+        return _modal_success(redirect_url=redirection(objet) if redirection else None)
+    return _modal_form_response(request, form, titre, action_url)
+
+
+def _suppression_modal(request, objet, action_url, redirection=None):
+    """Confirmation puis suppression d'un objet (modale HTMX)."""
+    if request.method == 'POST':
+        objet.delete()
+        return _modal_success(redirect_url=redirection)
+    return render(request, 'app/_modal_confirm_delete.html', {
+        'object': objet,
+        'delete_action': action_url,
+    })
+
+
 # ─── CRUD Immeuble ───────────────────────────────────────────────────────────
 
 @login_required
 def immeuble_create_view(request):
     """Creer un immeuble (modal HTMX)."""
-    if request.method == 'POST':
-        form = ImmeubleForm(request.POST)
-        if form.is_valid():
-            immeuble = form.save()
-            return _modal_success(redirect_url=f'/app/immeubles/{immeuble.pk}/')
-    else:
-        form = ImmeubleForm()
-    return _modal_form_response(request, form, 'Nouvel immeuble', '/app/immeubles/creer/')
+    return _formulaire_modal(
+        request, ImmeubleForm, 'Nouvel immeuble', '/app/immeubles/creer/',
+        redirection=lambda immeuble: f'/app/immeubles/{immeuble.pk}/',
+    )
 
 
 @login_required
 def immeuble_edit_view(request, pk):
     """Modifier un immeuble (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=pk)
-    if request.method == 'POST':
-        form = ImmeubleForm(request.POST, instance=immeuble)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = ImmeubleForm(instance=immeuble)
-    return _modal_form_response(request, form, f'Modifier {immeuble.nom}', f'/app/immeubles/{pk}/modifier/')
+    return _formulaire_modal(
+        request, ImmeubleForm, f'Modifier {immeuble.nom}', f'/app/immeubles/{pk}/modifier/',
+        instance=immeuble,
+    )
 
 
 @login_required
 def immeuble_delete_view(request, pk):
     """Supprimer un immeuble (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=pk)
-    if request.method == 'POST':
-        immeuble.delete()
-        return _modal_success(redirect_url='/app/')
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': immeuble,
-        'delete_action': f'/app/immeubles/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, immeuble, f'/app/immeubles/{pk}/supprimer/', redirection='/app/')
 
 
 # ─── CRUD Local ──────────────────────────────────────────────────────────────
@@ -405,45 +483,27 @@ def immeuble_delete_view(request, pk):
 def local_create_view(request, immeuble_pk):
     """Creer un local pour un immeuble (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
-    action_url = f'/app/immeubles/{immeuble_pk}/locaux/creer/'
-    if request.method == 'POST':
-        form = LocalForm(request.POST)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = LocalForm(initial={'immeuble': immeuble})
-    form.fields['immeuble'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Nouveau local - {immeuble.nom}', action_url)
+    return _formulaire_modal(
+        request, LocalForm, f'Nouveau local - {immeuble.nom}',
+        f'/app/immeubles/{immeuble_pk}/locaux/creer/', parent=('immeuble', immeuble),
+    )
 
 
 @login_required
 def local_edit_view(request, pk):
     """Modifier un local (modal HTMX)."""
     local = get_object_or_404(Local, pk=pk)
-    action_url = f'/app/locaux/{pk}/modifier/'
-    if request.method == 'POST':
-        form = LocalForm(request.POST, instance=local)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = LocalForm(instance=local)
-    form.fields['immeuble'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Modifier local {local.numero_porte}', action_url)
+    return _formulaire_modal(
+        request, LocalForm, f'Modifier local {local.numero_porte}', f'/app/locaux/{pk}/modifier/',
+        instance=local, parent=('immeuble', local.immeuble),
+    )
 
 
 @login_required
 def local_delete_view(request, pk):
     """Supprimer un local (modal HTMX)."""
     local = get_object_or_404(Local, pk=pk)
-    if request.method == 'POST':
-        local.delete()
-        return _modal_success()
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': local,
-        'delete_action': f'/app/locaux/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, local, f'/app/locaux/{pk}/supprimer/')
 
 
 # ─── CRUD Bail ───────────────────────────────────────────────────────────────
@@ -452,32 +512,21 @@ def local_delete_view(request, pk):
 def bail_create_view(request, local_pk):
     """Creer un bail pour un local (modal HTMX)."""
     local = get_object_or_404(Local, pk=local_pk)
-    action_url = f'/app/locaux/{local_pk}/baux/creer/'
-    if request.method == 'POST':
-        form = BailForm(request.POST)
-        if form.is_valid():
-            bail = form.save()
-            return _modal_success(redirect_url=f'/app/baux/{bail.pk}/')
-    else:
-        form = BailForm(initial={'local': local, 'date_debut': date.today()})
-    form.fields['local'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Nouveau bail - {local}', action_url)
+    return _formulaire_modal(
+        request, BailForm, f'Nouveau bail - {local}', f'/app/locaux/{local_pk}/baux/creer/',
+        parent=('local', local), initial={'date_debut': timezone.localdate()},
+        redirection=lambda bail: f'/app/baux/{bail.pk}/',
+    )
 
 
 @login_required
 def bail_edit_view(request, pk):
     """Modifier un bail (modal HTMX)."""
     bail = get_object_or_404(Bail, pk=pk)
-    action_url = f'/app/baux/{pk}/modifier/'
-    if request.method == 'POST':
-        form = BailForm(request.POST, instance=bail)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = BailForm(instance=bail)
-    form.fields['local'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Modifier bail {bail.local.numero_porte}', action_url)
+    return _formulaire_modal(
+        request, BailForm, f'Modifier bail {bail.local.numero_porte}', f'/app/baux/{pk}/modifier/',
+        instance=bail, parent=('local', bail.local),
+    )
 
 
 # ─── CRUD BailTarification ──────────────────────────────────────────────────
@@ -486,19 +535,11 @@ def bail_edit_view(request, pk):
 def tarification_create_view(request, bail_pk):
     """Creer une tarification pour un bail (modal HTMX)."""
     bail = get_object_or_404(Bail, pk=bail_pk)
-    action_url = f'/app/baux/{bail_pk}/tarifications/creer/'
-    if request.method == 'POST':
-        form = BailTarificationForm(request.POST)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = BailTarificationForm(initial={
-            'bail': bail,
-            'date_debut': date.today(),
-        })
-    form.fields['bail'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, 'Nouvelle tarification', action_url)
+    return _formulaire_modal(
+        request, BailTarificationForm, 'Nouvelle tarification',
+        f'/app/baux/{bail_pk}/tarifications/creer/',
+        parent=('bail', bail), initial={'date_debut': timezone.localdate()},
+    )
 
 
 # ─── CRUD Occupant ───────────────────────────────────────────────────────────
@@ -507,45 +548,27 @@ def tarification_create_view(request, bail_pk):
 def occupant_create_view(request, bail_pk):
     """Creer un occupant pour un bail (modal HTMX)."""
     bail = get_object_or_404(Bail, pk=bail_pk)
-    action_url = f'/app/baux/{bail_pk}/occupants/creer/'
-    if request.method == 'POST':
-        form = OccupantForm(request.POST)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = OccupantForm(initial={'bail': bail})
-    form.fields['bail'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, 'Nouvel occupant', action_url)
+    return _formulaire_modal(
+        request, OccupantForm, 'Nouvel occupant', f'/app/baux/{bail_pk}/occupants/creer/',
+        parent=('bail', bail),
+    )
 
 
 @login_required
 def occupant_edit_view(request, pk):
     """Modifier un occupant (modal HTMX)."""
     occupant = get_object_or_404(Occupant, pk=pk)
-    action_url = f'/app/occupants/{pk}/modifier/'
-    if request.method == 'POST':
-        form = OccupantForm(request.POST, instance=occupant)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = OccupantForm(instance=occupant)
-    form.fields['bail'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Modifier {occupant.nom} {occupant.prenom}', action_url)
+    return _formulaire_modal(
+        request, OccupantForm, f'Modifier {occupant.nom} {occupant.prenom}',
+        f'/app/occupants/{pk}/modifier/', instance=occupant, parent=('bail', occupant.bail),
+    )
 
 
 @login_required
 def occupant_delete_view(request, pk):
     """Supprimer un occupant (modal HTMX)."""
     occupant = get_object_or_404(Occupant, pk=pk)
-    if request.method == 'POST':
-        occupant.delete()
-        return _modal_success()
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': occupant,
-        'delete_action': f'/app/occupants/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, occupant, f'/app/occupants/{pk}/supprimer/')
 
 
 # ─── CRUD EstimationValeur ──────────────────────────────────────────────────
@@ -554,32 +577,18 @@ def occupant_delete_view(request, pk):
 def estimation_create_view(request, immeuble_pk):
     """Creer une estimation pour un immeuble (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
-    action_url = f'/app/immeubles/{immeuble_pk}/estimations/creer/'
-    if request.method == 'POST':
-        form = EstimationValeurForm(request.POST)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = EstimationValeurForm(initial={
-            'immeuble': immeuble,
-            'date_estimation': date.today(),
-        })
-    form.fields['immeuble'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Nouvelle estimation - {immeuble.nom}', action_url)
+    return _formulaire_modal(
+        request, EstimationValeurForm, f'Nouvelle estimation - {immeuble.nom}',
+        f'/app/immeubles/{immeuble_pk}/estimations/creer/',
+        parent=('immeuble', immeuble), initial={'date_estimation': timezone.localdate()},
+    )
 
 
 @login_required
 def estimation_delete_view(request, pk):
     """Supprimer une estimation (modal HTMX)."""
     estimation = get_object_or_404(EstimationValeur, pk=pk)
-    if request.method == 'POST':
-        estimation.delete()
-        return _modal_success()
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': estimation,
-        'delete_action': f'/app/estimations/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, estimation, f'/app/estimations/{pk}/supprimer/')
 
 
 # ─── CRUD CreditImmobilier ──────────────────────────────────────────────────
@@ -644,17 +653,27 @@ def credit_create_view(request, immeuble_pk):
 
 @login_required
 def credit_edit_view(request, pk):
-    """Modifier un credit (modal HTMX)."""
+    """Modifier un credit (modal HTMX).
+
+    Si une condition du pret change (taux, duree, capital...), l'echeancier
+    stocke en base est recalcule : sinon le bilan fiscal garderait les interets
+    de l'ancien pret. Les echeances deja marquees payees sont conservees.
+    """
     credit = get_object_or_404(CreditImmobilier, pk=pk)
     action_url = f'/app/credits/{pk}/modifier/'
-    if request.method == 'POST':
-        form = CreditImmobilierForm(request.POST, instance=credit)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = CreditImmobilierForm(instance=credit)
-    form.fields['immeuble'].widget = django_forms.HiddenInput()
+    form = CreditImmobilierForm(
+        request.POST if request.method == 'POST' else None, instance=credit,
+    )
+    _parent_fixe(form, 'immeuble')
+
+    if request.method == 'POST' and form.is_valid():
+        conditions_changees = set(form.changed_data) & set(CreditGenerator.CHAMPS_ECHEANCIER)
+        with transaction.atomic():
+            credit = form.save()
+            if conditions_changees or not credit.echeances.exists():
+                nb = CreditGenerator(credit).creer_echeances_en_base()
+                messages.success(request, f"Echeancier recalcule ({nb} echeances).")
+        return _modal_success()
     return _modal_form_response(request, form, f'Modifier credit {credit.nom_banque}', action_url)
 
 
@@ -662,13 +681,7 @@ def credit_edit_view(request, pk):
 def credit_delete_view(request, pk):
     """Supprimer un credit (modal HTMX)."""
     credit = get_object_or_404(CreditImmobilier, pk=pk)
-    if request.method == 'POST':
-        credit.delete()
-        return _modal_success()
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': credit,
-        'delete_action': f'/app/credits/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, credit, f'/app/credits/{pk}/supprimer/')
 
 
 # ─── CRUD Depense (complet) ────────────────────────────────────────────────
@@ -677,45 +690,30 @@ def credit_delete_view(request, pk):
 def depense_create_view(request, immeuble_pk):
     """Creer une depense pour un immeuble (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
-    action_url = f'/app/immeubles/{immeuble_pk}/depenses/creer/'
-    if request.method == 'POST':
-        form = DepenseForm(request.POST, immeuble=immeuble)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = DepenseForm(initial={'immeuble': immeuble, 'date': date.today()}, immeuble=immeuble)
-    form.fields['immeuble'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Nouvelle depense - {immeuble.nom}', action_url)
+    return _formulaire_modal(
+        request, DepenseForm, f'Nouvelle depense - {immeuble.nom}',
+        f'/app/immeubles/{immeuble_pk}/depenses/creer/',
+        parent=('immeuble', immeuble), initial={'date': timezone.localdate()},
+        form_kwargs={'immeuble': immeuble},
+    )
 
 
 @login_required
 def depense_edit_view(request, pk):
     """Modifier une depense (modal HTMX)."""
     depense = get_object_or_404(Depense, pk=pk)
-    action_url = f'/app/depenses/{pk}/modifier/'
-    if request.method == 'POST':
-        form = DepenseForm(request.POST, instance=depense, immeuble=depense.immeuble)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = DepenseForm(instance=depense, immeuble=depense.immeuble)
-    form.fields['immeuble'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Modifier depense', action_url)
+    return _formulaire_modal(
+        request, DepenseForm, 'Modifier depense', f'/app/depenses/{pk}/modifier/',
+        instance=depense, parent=('immeuble', depense.immeuble),
+        form_kwargs={'immeuble': depense.immeuble},
+    )
 
 
 @login_required
 def depense_delete_view(request, pk):
     """Supprimer une depense (modal HTMX)."""
     depense = get_object_or_404(Depense, pk=pk)
-    if request.method == 'POST':
-        depense.delete()
-        return _modal_success()
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': depense,
-        'delete_action': f'/app/depenses/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, depense, f'/app/depenses/{pk}/supprimer/')
 
 
 # ─── CRUD CleRepartition ──────────────────────────────────────────────────
@@ -724,45 +722,27 @@ def depense_delete_view(request, pk):
 def cle_create_view(request, immeuble_pk):
     """Creer une cle de repartition pour un immeuble (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
-    action_url = f'/app/immeubles/{immeuble_pk}/cles/creer/'
-    if request.method == 'POST':
-        form = CleRepartitionForm(request.POST)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = CleRepartitionForm(initial={'immeuble': immeuble})
-    form.fields['immeuble'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Nouvelle cle - {immeuble.nom}', action_url)
+    return _formulaire_modal(
+        request, CleRepartitionForm, f'Nouvelle cle - {immeuble.nom}',
+        f'/app/immeubles/{immeuble_pk}/cles/creer/', parent=('immeuble', immeuble),
+    )
 
 
 @login_required
 def cle_edit_view(request, pk):
     """Modifier une cle de repartition (modal HTMX)."""
     cle = get_object_or_404(CleRepartition, pk=pk)
-    action_url = f'/app/cles/{pk}/modifier/'
-    if request.method == 'POST':
-        form = CleRepartitionForm(request.POST, instance=cle)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = CleRepartitionForm(instance=cle)
-    form.fields['immeuble'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Modifier {cle.nom}', action_url)
+    return _formulaire_modal(
+        request, CleRepartitionForm, f'Modifier {cle.nom}', f'/app/cles/{pk}/modifier/',
+        instance=cle, parent=('immeuble', cle.immeuble),
+    )
 
 
 @login_required
 def cle_delete_view(request, pk):
     """Supprimer une cle de repartition (modal HTMX)."""
     cle = get_object_or_404(CleRepartition, pk=pk)
-    if request.method == 'POST':
-        cle.delete()
-        return _modal_success()
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': cle,
-        'delete_action': f'/app/cles/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, cle, f'/app/cles/{pk}/supprimer/')
 
 
 # ─── CRUD QuotePart ────────────────────────────────────────────────────────
@@ -771,45 +751,29 @@ def cle_delete_view(request, pk):
 def quotepart_create_view(request, cle_pk):
     """Creer une quote-part pour une cle (modal HTMX)."""
     cle = get_object_or_404(CleRepartition, pk=cle_pk)
-    action_url = f'/app/cles/{cle_pk}/quotesparts/creer/'
-    if request.method == 'POST':
-        form = QuotePartForm(request.POST, cle=cle)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = QuotePartForm(initial={'cle': cle}, cle=cle)
-    form.fields['cle'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Nouvelle quote-part - {cle.nom}', action_url)
+    return _formulaire_modal(
+        request, QuotePartForm, f'Nouvelle quote-part - {cle.nom}',
+        f'/app/cles/{cle_pk}/quotesparts/creer/',
+        parent=('cle', cle), form_kwargs={'cle': cle},
+    )
 
 
 @login_required
 def quotepart_edit_view(request, pk):
     """Modifier une quote-part (modal HTMX)."""
     qp = get_object_or_404(QuotePart, pk=pk)
-    action_url = f'/app/quotesparts/{pk}/modifier/'
-    if request.method == 'POST':
-        form = QuotePartForm(request.POST, instance=qp, cle=qp.cle)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = QuotePartForm(instance=qp, cle=qp.cle)
-    form.fields['cle'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Modifier quote-part {qp.local}', action_url)
+    return _formulaire_modal(
+        request, QuotePartForm, f'Modifier quote-part {qp.local}',
+        f'/app/quotesparts/{pk}/modifier/',
+        instance=qp, parent=('cle', qp.cle), form_kwargs={'cle': qp.cle},
+    )
 
 
 @login_required
 def quotepart_delete_view(request, pk):
     """Supprimer une quote-part (modal HTMX)."""
     qp = get_object_or_404(QuotePart, pk=pk)
-    if request.method == 'POST':
-        qp.delete()
-        return _modal_success()
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': qp,
-        'delete_action': f'/app/quotesparts/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, qp, f'/app/quotesparts/{pk}/supprimer/')
 
 
 # ─── CRUD Consommation ─────────────────────────────────────────────────────
@@ -818,43 +782,29 @@ def quotepart_delete_view(request, pk):
 def consommation_create_view(request, immeuble_pk):
     """Creer un releve compteur (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
-    action_url = f'/app/immeubles/{immeuble_pk}/consommations/creer/'
-    if request.method == 'POST':
-        form = ConsommationForm(request.POST, immeuble=immeuble)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = ConsommationForm(immeuble=immeuble)
-    return _modal_form_response(request, form, f'Nouveau releve - {immeuble.nom}', action_url)
+    return _formulaire_modal(
+        request, ConsommationForm, f'Nouveau releve - {immeuble.nom}',
+        f'/app/immeubles/{immeuble_pk}/consommations/creer/',
+        form_kwargs={'immeuble': immeuble},
+    )
 
 
 @login_required
 def consommation_edit_view(request, pk):
     """Modifier un releve compteur (modal HTMX)."""
     conso = get_object_or_404(Consommation, pk=pk)
-    action_url = f'/app/consommations/{pk}/modifier/'
-    if request.method == 'POST':
-        form = ConsommationForm(request.POST, instance=conso, immeuble=conso.local.immeuble)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = ConsommationForm(instance=conso, immeuble=conso.local.immeuble)
-    return _modal_form_response(request, form, 'Modifier releve compteur', action_url)
+    return _formulaire_modal(
+        request, ConsommationForm, 'Modifier releve compteur',
+        f'/app/consommations/{pk}/modifier/',
+        instance=conso, form_kwargs={'immeuble': conso.local.immeuble},
+    )
 
 
 @login_required
 def consommation_delete_view(request, pk):
     """Supprimer un releve compteur (modal HTMX)."""
     conso = get_object_or_404(Consommation, pk=pk)
-    if request.method == 'POST':
-        conso.delete()
-        return _modal_success()
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': conso,
-        'delete_action': f'/app/consommations/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, conso, f'/app/consommations/{pk}/supprimer/')
 
 
 # ─── CRUD Regularisation ──────────────────────────────────────────────────
@@ -863,45 +813,27 @@ def consommation_delete_view(request, pk):
 def regularisation_create_view(request, bail_pk):
     """Creer une regularisation pour un bail (modal HTMX)."""
     bail = get_object_or_404(Bail, pk=bail_pk)
-    action_url = f'/app/baux/{bail_pk}/regularisations/creer/'
-    if request.method == 'POST':
-        form = RegularisationForm(request.POST)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = RegularisationForm(initial={'bail': bail})
-    form.fields['bail'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, 'Nouvelle regularisation', action_url)
+    return _formulaire_modal(
+        request, RegularisationForm, 'Nouvelle regularisation',
+        f'/app/baux/{bail_pk}/regularisations/creer/', parent=('bail', bail),
+    )
 
 
 @login_required
 def regularisation_edit_view(request, pk):
     """Modifier une regularisation (modal HTMX)."""
     regul = get_object_or_404(Regularisation, pk=pk)
-    action_url = f'/app/regularisations/{pk}/modifier/'
-    if request.method == 'POST':
-        form = RegularisationForm(request.POST, instance=regul)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = RegularisationForm(instance=regul)
-    form.fields['bail'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, 'Modifier regularisation', action_url)
+    return _formulaire_modal(
+        request, RegularisationForm, 'Modifier regularisation',
+        f'/app/regularisations/{pk}/modifier/', instance=regul, parent=('bail', regul.bail),
+    )
 
 
 @login_required
 def regularisation_delete_view(request, pk):
     """Supprimer une regularisation (modal HTMX)."""
     regul = get_object_or_404(Regularisation, pk=pk)
-    if request.method == 'POST':
-        regul.delete()
-        return _modal_success()
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': regul,
-        'delete_action': f'/app/regularisations/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, regul, f'/app/regularisations/{pk}/supprimer/')
 
 
 # ─── CRUD Ajustement ──────────────────────────────────────────────────────
@@ -910,45 +842,27 @@ def regularisation_delete_view(request, pk):
 def ajustement_create_view(request, bail_pk):
     """Creer un ajustement pour un bail (modal HTMX)."""
     bail = get_object_or_404(Bail, pk=bail_pk)
-    action_url = f'/app/baux/{bail_pk}/ajustements/creer/'
-    if request.method == 'POST':
-        form = AjustementForm(request.POST)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = AjustementForm(initial={'bail': bail, 'date': date.today()})
-    form.fields['bail'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, 'Nouvel ajustement', action_url)
+    return _formulaire_modal(
+        request, AjustementForm, 'Nouvel ajustement', f'/app/baux/{bail_pk}/ajustements/creer/',
+        parent=('bail', bail), initial={'date': timezone.localdate()},
+    )
 
 
 @login_required
 def ajustement_edit_view(request, pk):
     """Modifier un ajustement (modal HTMX)."""
     ajust = get_object_or_404(Ajustement, pk=pk)
-    action_url = f'/app/ajustements/{pk}/modifier/'
-    if request.method == 'POST':
-        form = AjustementForm(request.POST, instance=ajust)
-        if form.is_valid():
-            form.save()
-            return _modal_success()
-    else:
-        form = AjustementForm(instance=ajust)
-    form.fields['bail'].widget = django_forms.HiddenInput()
-    return _modal_form_response(request, form, f'Modifier ajustement', action_url)
+    return _formulaire_modal(
+        request, AjustementForm, 'Modifier ajustement', f'/app/ajustements/{pk}/modifier/',
+        instance=ajust, parent=('bail', ajust.bail),
+    )
 
 
 @login_required
 def ajustement_delete_view(request, pk):
     """Supprimer un ajustement (modal HTMX)."""
     ajust = get_object_or_404(Ajustement, pk=pk)
-    if request.method == 'POST':
-        ajust.delete()
-        return _modal_success()
-    return render(request, 'app/_modal_confirm_delete.html', {
-        'object': ajust,
-        'delete_action': f'/app/ajustements/{pk}/supprimer/',
-    })
+    return _suppression_modal(request, ajust, f'/app/ajustements/{pk}/supprimer/')
 
 
 # ─── Vue detail Cle de repartition ─────────────────────────────────────────
@@ -987,7 +901,6 @@ def cle_detail_view(request, pk):
 @login_required
 def patrimoine_dashboard_view(request):
     """Dashboard patrimoine global avec graphiques."""
-    from dateutil.relativedelta import relativedelta
 
     immeubles = Immeuble.objects.all().prefetch_related(
         'credits', 'locaux__baux__tarifications', 'estimations',
@@ -1022,7 +935,7 @@ def patrimoine_dashboard_view(request):
         })
 
     # Projection 10 ans
-    today = date.today()
+    today = timezone.localdate()
     projection_labels = []
     projection_valeurs = []
     projection_crd = []
@@ -1072,7 +985,7 @@ def bilan_fiscal_view(request, pk):
         pk=pk,
     )
 
-    annee = int(request.GET.get('annee', date.today().year - 1))
+    annee = annee_demandee(request, timezone.localdate().year - 1)
     bilan = FiscaliteCalculator.generer_bilan_fiscal(immeuble, annee)
 
     # Detail credits
@@ -1115,7 +1028,7 @@ def bilan_fiscal_view(request, pk):
             annees_credits.add(echeance.date_echeance.year)
     annees_disponibles = sorted(annees_credits, reverse=True)
     if not annees_disponibles:
-        annees_disponibles = [date.today().year - 1, date.today().year]
+        annees_disponibles = [timezone.localdate().year - 1, timezone.localdate().year]
 
     context = {
         'immeuble': immeuble,

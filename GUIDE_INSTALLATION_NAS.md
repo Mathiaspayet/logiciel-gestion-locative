@@ -394,13 +394,24 @@ sudo docker logs watchtower --tail 20
 
 ## 9. Maintenance & Sauvegarde
 
-### Sauvegarder la base de données
+### Sauvegarder les données
 
-La base SQLite est dans le volume Docker `/app/data/`. Pour la sauvegarder :
+Deux choses sont à sauvegarder, toutes deux dans le volume Docker `/app/data/` :
+
+- la base SQLite (`db.sqlite3`) : immeubles, baux, loyers, crédits...
+- les justificatifs fiscaux uploadés (dossier `media/`).
+
+La commande `sauvegarder` de l'application produit **une seule archive** avec
+les deux. Elle copie la base avec l'outil de sauvegarde de SQLite : la copie
+reste correcte même si quelqu'un utilise l'application au même moment (copier
+directement le fichier `db.sqlite3` pendant une écriture peut donner une
+sauvegarde inutilisable).
 
 ```bash
 # Depuis le NAS en SSH
-sudo docker cp gestion_locative:/app/data/db.sqlite3 /volume1/homes/admin/backup_gestion_$(date +%Y%m%d).sqlite3
+sudo docker exec gestion_locative python manage.py sauvegarder /tmp/sauvegarde.tar.gz
+sudo docker cp gestion_locative:/tmp/sauvegarde.tar.gz /volume1/homes/admin/backup_gestion_$(date +%Y%m%d).tar.gz
+sudo docker exec gestion_locative rm /tmp/sauvegarde.tar.gz
 ```
 
 ### Automatiser la sauvegarde
@@ -409,16 +420,28 @@ Dans DSM → **Panneau de configuration** → **Planificateur de tâches** :
 
 1. Clique **Créer** → **Tâche déclenchée** → **Script défini par l'utilisateur**
 2. **Planification** : tous les jours à 3h du matin
-3. **Script** :
+3. **Utilisateur** : `root`
+4. **Script** :
 
 ```bash
 #!/bin/bash
+set -e
 BACKUP_DIR="/volume1/homes/admin/backups"
 mkdir -p "$BACKUP_DIR"
-docker cp gestion_locative:/app/data/db.sqlite3 "$BACKUP_DIR/gestion_$(date +%Y%m%d_%H%M).sqlite3"
+docker exec gestion_locative python manage.py sauvegarder /tmp/sauvegarde.tar.gz
+docker cp gestion_locative:/tmp/sauvegarde.tar.gz "$BACKUP_DIR/gestion_$(date +%Y%m%d_%H%M).tar.gz"
+docker exec gestion_locative rm /tmp/sauvegarde.tar.gz
 # Garder seulement les 30 dernières sauvegardes
-ls -t "$BACKUP_DIR"/gestion_*.sqlite3 | tail -n +31 | xargs rm -f 2>/dev/null
+ls -t "$BACKUP_DIR"/gestion_*.tar.gz | tail -n +31 | xargs rm -f 2>/dev/null
 ```
+
+Dans les paramètres de la tâche, coche **« Envoyer les détails d'exécution par
+e-mail » → « uniquement si le script se termine anormalement »** : grâce à
+`set -e`, tu es prévenu si une sauvegarde échoue.
+
+> Une sauvegarde qui reste sur le NAS ne protège pas d'une panne du NAS :
+> pense à recopier le dossier `backups` ailleurs (Hyper Backup vers un disque
+> USB ou un cloud, par exemple).
 
 ### Mettre à jour manuellement (si besoin)
 
@@ -521,16 +544,27 @@ sudo docker login ghcr.io -u TON_USERNAME_GITHUB
 ### Restaurer une sauvegarde
 
 ```bash
-# Arrêter l'app
+# 1. Extraire l'archive dans un dossier temporaire
+mkdir -p /tmp/restauration
+tar xzf /volume1/homes/admin/backups/gestion_20260206_0300.tar.gz -C /tmp/restauration
+
+# 2. Arrêter l'app
 cd /volume1/docker/gestion-locative
 sudo docker compose stop gestion-locative
 
-# Restaurer la BDD
-sudo docker cp /volume1/homes/admin/backups/gestion_20260206_0300.sqlite3 gestion_locative:/app/data/db.sqlite3
+# 3. Remettre la base et les justificatifs
+sudo docker cp /tmp/restauration/db.sqlite3 gestion_locative:/app/data/db.sqlite3
+# (seulement si l'archive contient un dossier media/)
+sudo docker cp /tmp/restauration/media/. gestion_locative:/app/data/media/
 
-# Redémarrer
+# 4. Redémarrer et nettoyer
 sudo docker compose start gestion-locative
+rm -rf /tmp/restauration
 ```
+
+Les anciennes sauvegardes au format `.sqlite3` (avant l'ajout de la commande
+`sauvegarder`) se restaurent comme avant : seule l'étape 3 change, avec
+`docker cp fichier.sqlite3 gestion_locative:/app/data/db.sqlite3`.
 
 ---
 

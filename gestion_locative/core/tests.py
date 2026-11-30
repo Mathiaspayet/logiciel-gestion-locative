@@ -3,14 +3,20 @@ Tests de non-regression pour les calculs financiers et la securite.
 
 Chaque test porte la reference du constat d'audit qu'il verrouille (C-01, E-03...).
 """
-from datetime import date
+import tarfile
+import tempfile
+from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
+from unittest import mock
 
 from django.contrib.auth.models import User
-from django.test import TestCase, Client
+from django.core.management import call_command
+from django.test import TestCase, Client, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.db import connection
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 
 from core.models import (
     Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
@@ -18,8 +24,9 @@ from core.models import (
     CreditImmobilier, ChargeFiscale, VacanceLocative, EstimationValeur, Ajustement,
 )
 from core.calculators import BailCalculator
+from core.exceptions import InvalidPeriodError, TarificationNotFoundError
 from core.patrimoine_calculators import (
-    CreditGenerator, FiscaliteCalculator, RentabiliteCalculator,
+    CreditGenerator, FiscaliteCalculator, RentabiliteCalculator, RatiosCalculator,
 )
 
 
@@ -245,6 +252,8 @@ class SecuriteTests(BaseFixture):
 
     def setUp(self):
         super().setUp()
+        from django.core.cache import cache
+        cache.clear()  # compteur de tentatives de connexion remis a zero
         self.user = User.objects.create_user('testuser', password='motdepasse-solide-1')
         self.client = Client()
 
@@ -533,3 +542,431 @@ class ToutesLesPagesTests(TestCase):
         })
         credit = CreditImmobilier.objects.get(nom_banque='Nouvelle banque')
         self.assertEqual(credit.echeances.count(), 120)
+
+
+# =============================================================================
+# Revue de novembre 2026 : chaque classe verrouille un constat (R-xx)
+# =============================================================================
+
+def _espionner_montants_pdf(appel):
+    """Execute appel() et renvoie (resultat, montants imprimes dans le PDF)."""
+    from core import pdf_generator
+    montants = []
+    original = pdf_generator.format_euro
+
+    def espion(montant):
+        montants.append(montant)
+        return original(montant)
+
+    with mock.patch.object(pdf_generator, 'format_euro', espion):
+        resultat = appel()
+    return resultat, montants
+
+
+class ConnecteFixture(BaseFixture):
+    """BaseFixture + un administrateur connecte."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = User.objects.create_superuser('admin', 'a@b.c', 'motdepasse-solide-1')
+        self.client.force_login(self.user)
+        self.aujourd_hui = timezone.localdate()
+
+
+class RevisionLoyerTests(ConnecteFixture):
+    """R-01 : le courrier de revision n'indexe le loyer qu'une seule fois."""
+
+    def setUp(self):
+        super().setUp()
+        self.debut_bail = self.aujourd_hui - timedelta(days=400)
+        self.bail = Bail.objects.create(local=self.local, date_debut=self.debut_bail)
+        BailTarification.objects.create(
+            bail=self.bail, date_debut=self.debut_bail, loyer_hc=Decimal("1000"),
+            charges=Decimal("80"), indice_reference=Decimal("100"), trimestre_reference="T1 2025",
+        )
+        Occupant.objects.create(bail=self.bail, nom="M", prenom="C", role='LOCATAIRE')
+
+    def _demarrer_revision(self):
+        """Etape 1 : formulaire de revision, +10 %, avec mise a jour du bail."""
+        return self.client.post(f'/api/revision_loyer/{self.bail.pk}/', {
+            'choix_indice': 'MANUEL', 'nouvel_indice_manuel': '110',
+            'nouveau_trimestre_manuel': 'T1 2026',
+            'date_application': self.aujourd_hui.isoformat(), 'update_bail': 'on',
+        })
+
+    def _valider(self, **modifs):
+        donnees = {
+            'date_fin_ancienne': (self.aujourd_hui - timedelta(days=1)).isoformat(),
+            'date_debut': self.aujourd_hui.isoformat(),
+            'loyer_hc': '1100.00', 'charges': '80.00', 'taxes': '0',
+            'indice_reference': '110', 'trimestre_reference': 'T1 2026', 'reason': 'Revision',
+        }
+        donnees.update(modifs)
+        return self.client.post(f'/api/creer_tarification_revision/{self.bail.pk}/', donnees)
+
+    def test_calcul_apres_enregistrement_de_la_nouvelle_tarification(self):
+        ancien = self.bail.tarifications.get()
+        ancien.date_fin = self.aujourd_hui - timedelta(days=1)
+        ancien.save()
+        BailTarification.objects.create(
+            bail=self.bail, date_debut=self.aujourd_hui, loyer_hc=Decimal("1100"),
+            indice_reference=Decimal("110"),
+        )
+        self.bail.vider_cache_tarifications()
+
+        revision = BailCalculator.calculer_revision_irl(
+            self.bail, Decimal("110"), date_application=self.aujourd_hui
+        )
+        self.assertEqual(revision['ancien_loyer'], Decimal("1000"))
+        self.assertEqual(revision['nouveau_loyer'], Decimal("1100.00"))
+
+    def test_parcours_complet_de_l_assistant(self):
+        reponse = self._demarrer_revision()
+        self.assertEqual(reponse.status_code, 302)
+        session = self.client.session['nouvelle_tarification']
+        self.assertEqual(session['nouveau_loyer_hc'], "1100.00")
+        self.assertEqual(session['charges'], "80.00")
+
+        reponse, montants = _espionner_montants_pdf(self._valider)
+
+        self.assertEqual(reponse.status_code, 200)
+        self.assertEqual(reponse['Content-Type'], 'application/pdf')
+        self.assertIn(Decimal("1100.00"), montants)
+        self.assertNotIn(Decimal("1210.00"), montants)
+        self.assertEqual(self.bail.tarifications.count(), 2)
+        self.assertNotIn('nouvelle_tarification', self.client.session)
+
+    def test_saisie_incoherente_affiche_un_message(self):
+        """R-12 : une erreur de saisie reaffiche le formulaire, sans erreur 500."""
+        self._demarrer_revision()
+        avant_bail = self.debut_bail - timedelta(days=30)
+
+        reponse = self._valider(
+            date_fin_ancienne=(avant_bail - timedelta(days=1)).isoformat(),
+            date_debut=avant_bail.isoformat(),
+        )
+
+        self.assertEqual(reponse.status_code, 400)
+        self.assertContains(reponse, "Impossible d'enregistrer", status_code=400)
+        # Rien n'a ete enregistre : l'ancienne tarification est restee ouverte.
+        self.assertEqual(self.bail.tarifications.count(), 1)
+        self.assertIsNone(self.bail.tarifications.get().date_fin)
+
+    def test_montant_invalide_refuse(self):
+        self._demarrer_revision()
+        reponse = self._valider(loyer_hc='abc')
+        self.assertContains(reponse, "Loyer HC", status_code=400)
+        self.assertEqual(self.bail.tarifications.count(), 1)
+
+
+class CreditModifieTests(ConnecteFixture):
+    """R-02 : modifier un credit recalcule l'echeancier, sans perdre les paiements."""
+
+    def setUp(self):
+        super().setUp()
+        self.credit = CreditImmobilier.objects.create(
+            immeuble=self.immeuble, nom_banque="B", capital_emprunte=Decimal("100000"),
+            taux_interet=Decimal("2"), duree_mois=240, date_debut=date(2024, 1, 1),
+        )
+        CreditGenerator(self.credit).creer_echeances_en_base()
+        self.credit.echeances.filter(numero_echeance__lte=3).update(
+            payee=True, date_paiement=date(2024, 4, 1)
+        )
+
+    def _modifier(self, **modifs):
+        donnees = {
+            'immeuble': self.immeuble.pk, 'nom_banque': 'B', 'numero_pret': '',
+            'capital_emprunte': '100000.00', 'taux_interet': '2.000', 'duree_mois': '240',
+            'date_debut': '2024-01-01', 'type_credit': 'AMORTISSABLE',
+            'assurance_mensuelle': '0.00',
+        }
+        donnees.update(modifs)
+        return self.client.post(f'/app/credits/{self.credit.pk}/modifier/', donnees)
+
+    def test_changement_de_taux(self):
+        self._modifier(taux_interet='4')
+        self.credit.refresh_from_db()
+
+        premiere = self.credit.echeances.get(numero_echeance=1)
+        self.assertEqual(self.credit.taux_interet, Decimal("4"))
+        self.assertEqual(premiere.mensualite_totale, self.credit.mensualite)
+        self.assertEqual(self.credit.echeances.filter(payee=True).count(), 3)
+
+    def test_changement_de_nom_sans_recalcul(self):
+        avant = list(self.credit.echeances.values_list('pk', flat=True))
+        self._modifier(nom_banque='Nouveau nom')
+        self.assertEqual(list(self.credit.echeances.values_list('pk', flat=True)), avant)
+
+    def test_creation_dans_l_admin_genere_l_echeancier(self):
+        self.client.post('/admin/core/creditimmobilier/add/', {
+            'immeuble': self.immeuble.pk, 'nom_banque': 'Admin', 'numero_pret': '',
+            'capital_emprunte': '50000', 'taux_interet': '1.5', 'duree_mois': '120',
+            'date_debut': '2024-01-01', 'type_credit': 'AMORTISSABLE',
+            'assurance_mensuelle': '0',
+            'echeances-TOTAL_FORMS': '0', 'echeances-INITIAL_FORMS': '0',
+            'echeances-MIN_NUM_FORMS': '0', 'echeances-MAX_NUM_FORMS': '1000',
+        })
+        credit = CreditImmobilier.objects.get(nom_banque='Admin')
+        self.assertEqual(credit.echeances.count(), 120)
+
+
+class CreditsEnCoursTests(BaseFixture):
+    """R-03 : un pret solde ou pas encore demarre ne pese pas sur le cash-flow."""
+
+    def setUp(self):
+        super().setUp()
+        bail = Bail.objects.create(local=self.local, date_debut=date(2020, 1, 1))
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2020, 1, 1), loyer_hc=Decimal("1000"),
+        )
+
+    def _credit(self, debut, duree):
+        return CreditImmobilier.objects.create(
+            immeuble=self.immeuble, nom_banque="B", capital_emprunte=Decimal("50000"),
+            taux_interet=Decimal("2"), duree_mois=duree, date_debut=debut,
+        )
+
+    def test_credit_solde(self):
+        self._credit(date(2010, 1, 1), 60)
+        self.assertEqual(RentabiliteCalculator.get_cashflow_mensuel(self.immeuble), Decimal("1000.00"))
+        self.assertEqual(RatiosCalculator.get_taux_endettement(self.proprietaire), 0.0)
+
+    def test_credit_futur(self):
+        self._credit(timezone.localdate() + timedelta(days=60), 120)
+        self.assertEqual(RentabiliteCalculator.get_cashflow_mensuel(self.immeuble), Decimal("1000.00"))
+
+    def test_credit_en_cours_compte(self):
+        credit = self._credit(timezone.localdate() - timedelta(days=60), 120)
+        self.assertEqual(
+            RentabiliteCalculator.get_cashflow_mensuel(self.immeuble),
+            Decimal("1000.00") - credit.mensualite,
+        )
+
+
+class QuittanceProrataTests(BaseFixture):
+    """R-04 : mois d'entree, de sortie, ou de revision factures au prorata."""
+
+    def _bail(self, debut, fin=None, frequence='MENSUEL'):
+        return Bail.objects.create(
+            local=self.local, date_debut=debut, date_fin=fin, frequence_paiement=frequence,
+        )
+
+    def test_mois_d_entree(self):
+        bail = self._bail(date(2024, 3, 15))
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 3, 15), loyer_hc=Decimal("600"), charges=Decimal("50"),
+        )
+        montants = BailCalculator.calculer_montants_periode(bail, date(2024, 3, 1))
+
+        # 17 jours sur 31
+        self.assertEqual(montants['debut'], date(2024, 3, 15))
+        self.assertEqual(montants['loyer_hc'], Decimal("329.03"))
+        self.assertEqual(montants['charges'], Decimal("27.42"))
+        self.assertEqual(montants['total'], Decimal("356.45"))
+        self.assertTrue(montants['est_prorata'])
+
+        complet = BailCalculator.calculer_montants_periode(bail, date(2024, 4, 1))
+        self.assertEqual(complet['total'], Decimal("650.00"))
+        self.assertFalse(complet['est_prorata'])
+
+    def test_revision_en_cours_de_mois(self):
+        bail = self._bail(date(2024, 1, 1))
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 1, 1), date_fin=date(2024, 6, 14), loyer_hc=Decimal("600"),
+        )
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 6, 15), loyer_hc=Decimal("660"),
+        )
+        montants = BailCalculator.calculer_montants_periode(bail, date(2024, 6, 1))
+        # 600 x 14/30 + 660 x 16/30
+        self.assertEqual(montants['loyer_hc'], Decimal("632.00"))
+
+    def test_trimestre_d_entree(self):
+        bail = self._bail(date(2024, 2, 15), frequence='TRIMESTRIEL')
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 2, 15), loyer_hc=Decimal("1800"),
+        )
+        montants = BailCalculator.calculer_montants_periode(bail, date(2024, 2, 1))
+        # du 01/02 au 30/04/2024 : 90 jours, dont 76 de presence
+        self.assertEqual(montants['fin'], date(2024, 4, 30))
+        self.assertEqual(montants['loyer_hc'], Decimal("1520.00"))
+
+    def test_trou_dans_les_tarifs_refuse(self):
+        bail = self._bail(date(2024, 1, 1))
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 1, 1), date_fin=date(2024, 5, 31), loyer_hc=Decimal("600"),
+        )
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 6, 10), loyer_hc=Decimal("600"),
+        )
+        with self.assertRaises(TarificationNotFoundError):
+            BailCalculator.calculer_montants_periode(bail, date(2024, 6, 1))
+
+    def test_periode_apres_la_sortie(self):
+        bail = self._bail(date(2024, 1, 1), fin=date(2024, 2, 29))
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 1, 1), loyer_hc=Decimal("600"),
+        )
+        with self.assertRaises(InvalidPeriodError):
+            BailCalculator.calculer_montants_periode(bail, date(2024, 3, 1))
+
+        from core.views import generer_periodes_disponibles
+        self.assertEqual(len(generer_periodes_disponibles(bail)), 2)
+
+    def test_pdf_et_vue(self):
+        bail = self._bail(date(2024, 3, 15))
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 3, 15), loyer_hc=Decimal("600"),
+        )
+        from core.pdf_generator import PDFGenerator
+        pdf, montants = _espionner_montants_pdf(
+            lambda: PDFGenerator(bail).generer_quittance(['2024-03-01'])
+        )
+        self.assertTrue(pdf.startswith(b'%PDF'))
+        self.assertIn(Decimal("329.03"), montants)
+
+        avis = PDFGenerator(bail).generer_avis_echeance(['2024-03-01'])
+        self.assertTrue(avis.startswith(b'%PDF'))
+
+        User.objects.create_superuser('admin', 'a@b.c', 'motdepasse-solide-1')
+        self.client.login(username='admin', password='motdepasse-solide-1')
+        reponse = self.client.post(f'/api/quittance/{bail.pk}/', {'periodes': ['2024-03-01']})
+        self.assertEqual(reponse['Content-Type'], 'application/pdf')
+        reponse = self.client.post(f'/api/quittance/{bail.pk}/', {'periodes': ['2024-02-01']})
+        self.assertEqual(reponse.status_code, 400)
+        reponse = self.client.post(f'/api/quittance/{bail.pk}/', {'periodes': ['pas-une-date']})
+        self.assertEqual(reponse.status_code, 400)
+
+
+class BailEnCoursTests(ConnecteFixture):
+    """R-08 : une seule definition du « bail en cours » pour l'affichage et les calculs."""
+
+    def _bail(self, debut, fin=None, actif=True):
+        bail = Bail.objects.create(local=self.local, date_debut=debut, date_fin=fin, actif=actif)
+        BailTarification.objects.create(bail=bail, date_debut=debut, loyer_hc=Decimal("500"))
+        return bail
+
+    def test_bail_termine_reste_coche_actif(self):
+        bail = self._bail(date(2023, 1, 1), fin=date(2024, 6, 30))
+        self.assertIsNone(self.local.bail_en_cours())
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/tab/locaux/').content.decode()
+        self.assertIn('Vacant', html)
+        self.assertIn('Dernier bail', html)  # toujours accessible (solde de tout compte)
+        self.assertIn(f'/app/baux/{bail.pk}/', html)
+        self.assertEqual(RentabiliteCalculator.get_cashflow_mensuel(self.immeuble), Decimal("0.00"))
+
+    def test_bail_avec_date_de_sortie_future_compte(self):
+        self._bail(date(2023, 1, 1), fin=self.aujourd_hui + timedelta(days=90))
+        self.assertIsNotNone(self.local.bail_en_cours())
+        self.assertEqual(RentabiliteCalculator.get_cashflow_mensuel(self.immeuble), Decimal("500.00"))
+
+    def test_bail_a_venir(self):
+        self._bail(self.aujourd_hui + timedelta(days=30))
+        self.assertIsNone(self.local.bail_en_cours())
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/tab/locaux/').content.decode()
+        self.assertIn('Bail a venir', html)
+
+
+class AdressesInvalidesTests(ConnecteFixture):
+    """R-09 / R-10 : pas d'erreur 500 sur une adresse modifiee ; dates de l'onglet Documents."""
+
+    def test_onglet_inconnu(self):
+        bail = Bail.objects.create(local=self.local, date_debut=date(2024, 1, 1))
+        self.assertEqual(self.client.get(f'/app/immeubles/{self.immeuble.pk}/tab/xyz/').status_code, 404)
+        self.assertEqual(self.client.get(f'/app/baux/{bail.pk}/tab/xyz/').status_code, 404)
+        # ?tab= inconnu sur la page complete : retour a l'onglet par defaut
+        self.assertEqual(self.client.get(f'/app/immeubles/{self.immeuble.pk}/?tab=xyz').status_code, 200)
+
+    def test_annee_illisible(self):
+        for url in (f'/app/immeubles/{self.immeuble.pk}/fiscal/?annee=abc',
+                    f'/api/fiscal/immeuble/{self.immeuble.pk}/?annee=abc'):
+            self.assertEqual(self.client.get(url).status_code, 200, url)
+
+    def test_onglet_documents_affiche_les_dates(self):
+        bail = Bail.objects.create(local=self.local, date_debut=date(2024, 1, 1), date_fin=date(2024, 3, 31))
+        html = self.client.get(f'/app/baux/{bail.pk}/tab/documents/').content.decode()
+        self.assertIn('de <strong>Janvier 2024</strong>', html)
+        self.assertIn('a <strong>Mars 2024</strong>', html)
+
+
+class IntegriteFormulairesTests(ConnecteFixture):
+    """R-11 : le parent d'un objet vient de l'adresse, pas d'un champ cache modifiable."""
+
+    def setUp(self):
+        super().setUp()
+        self.autre_immeuble = Immeuble.objects.create(
+            nom="Autre", adresse="b", ville="Lyon", code_postal="69002",
+        )
+        self.autre_local = Local.objects.create(
+            immeuble=self.autre_immeuble, numero_porte="9", surface_m2=Decimal("20")
+        )
+
+    def test_bail_non_deplacable(self):
+        bail = Bail.objects.create(local=self.local, date_debut=date(2024, 1, 1))
+        self.client.post(f'/app/baux/{bail.pk}/modifier/', {
+            'local': self.autre_local.pk, 'date_debut': '2024-01-01', 'type_charges': 'PROVISION',
+            'frequence_paiement': 'MENSUEL', 'depot_garantie': '0', 'actif': 'on', 'taux_tva': '20',
+        })
+        bail.refresh_from_db()
+        self.assertEqual(bail.local, self.local)
+
+    def test_local_cree_dans_l_immeuble_de_l_adresse(self):
+        self.client.post(f'/app/immeubles/{self.immeuble.pk}/locaux/creer/', {
+            'immeuble': self.autre_immeuble.pk, 'numero_porte': '2', 'type_local': 'APPART',
+            'etage': '0', 'surface_m2': '30',
+        })
+        self.assertEqual(Local.objects.get(numero_porte='2').immeuble, self.immeuble)
+
+    def test_cle_d_un_autre_immeuble_refusee(self):
+        cle_autre = CleRepartition.objects.create(immeuble=self.autre_immeuble, nom="Autre cle")
+        reponse = self.client.post('/app/depenses/ajouter/', {
+            'immeuble': self.immeuble.pk, 'libelle': 'EDF', 'montant': '100',
+            'date': '2024-05-01', 'cle_repartition': cle_autre.pk,
+        })
+        self.assertEqual(reponse.status_code, 200)  # formulaire reaffiche avec l'erreur
+        self.assertFalse(Depense.objects.filter(libelle='EDF').exists())
+
+        qp = QuotePart(cle=cle_autre, local=self.local, valeur=Decimal("10"))
+        with self.assertRaises(ValidationError):
+            qp.full_clean()
+
+
+class DeconnexionTests(ConnecteFixture):
+    """R-17 : un simple lien ne doit pas suffire a deconnecter."""
+
+    def test_get_ne_deconnecte_pas(self):
+        self.client.get('/app/logout/')
+        self.assertEqual(self.client.get('/app/').status_code, 200)
+
+    def test_post_deconnecte(self):
+        self.client.post('/app/logout/')
+        self.assertEqual(self.client.get('/app/').status_code, 302)
+
+
+class SauvegardeTests(TestCase):
+    """R-06 : la sauvegarde contient la base ET les justificatifs."""
+
+    def test_archive_complete(self):
+        from core.management.commands.sauvegarder import Command
+
+        with tempfile.TemporaryDirectory() as dossier:
+            dossier = Path(dossier)
+            base = dossier / 'db.sqlite3'
+            import sqlite3
+            connexion = sqlite3.connect(base)
+            connexion.execute('CREATE TABLE t (x INTEGER)')
+            connexion.commit()
+            connexion.close()
+            media = dossier / 'media' / 'justificatifs_fiscaux'
+            media.mkdir(parents=True)
+            (media / 'taxe.pdf').write_bytes(b'%PDF-test')
+            archive = dossier / 'sauvegarde.tar.gz'
+
+            with override_settings(MEDIA_ROOT=dossier / 'media'), \
+                    mock.patch.object(Command, 'chemin_base', return_value=base):
+                call_command('sauvegarder', str(archive), stdout=mock.MagicMock())
+
+            with tarfile.open(archive) as contenu:
+                noms = contenu.getnames()
+        self.assertIn('db.sqlite3', noms)
+        self.assertIn('media/justificatifs_fiscaux/taxe.pdf', noms)

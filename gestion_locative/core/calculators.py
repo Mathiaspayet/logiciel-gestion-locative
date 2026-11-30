@@ -6,6 +6,8 @@ from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import logging
 
+from dateutil.relativedelta import relativedelta
+
 logger = logging.getLogger(__name__)
 
 
@@ -118,42 +120,58 @@ class BailCalculator:
         return total_provisions, details
 
     @staticmethod
-    def calculer_revision_irl(bail, nouvel_indice, ancien_indice=None):
+    def calculer_revision_irl(bail, nouvel_indice, ancien_indice=None, date_application=None):
         """
         Calcule le nouveau loyer après révision IRL/ILC.
 
+        Le loyer de départ est celui en vigueur la veille de la date d'application
+        (et non le loyer « actuel ») : une fois la nouvelle tarification
+        enregistrée, le loyer actuel est déjà le loyer révisé, et repartir de lui
+        appliquerait l'indexation deux fois.
+
         Args:
             bail: Instance de Bail
-            nouvel_indice (Decimal): Nouvel indice IRL/ILC
-            ancien_indice (Decimal, optional): Ancien indice. Si None, utilise tarification actuelle.
+            nouvel_indice: Nouvel indice IRL/ILC (Decimal, str ou float)
+            ancien_indice: Ancien indice. Si None, celui de la tarification de départ.
+            date_application (date): Date d'effet de la révision. Si None, aujourd'hui.
 
         Returns:
-            dict: {
-                'ancien_loyer': Decimal,
-                'nouveau_loyer': Decimal,
-                'variation_pct': float,
-                'ancien_indice': Decimal,
-                'nouvel_indice': Decimal
-            }
+            dict: ancien_loyer, nouveau_loyer, variation_pct, ancien_indice,
+                  nouvel_indice, tarif_reference
+
+        Raises:
+            ValueError: pas de tarification de départ, ou indice manquant / nul.
         """
-        tarif_actuel = bail.tarification_actuelle
+        if date_application is None:
+            from django.utils import timezone
+            date_application = timezone.localdate()
 
-        if not tarif_actuel:
-            raise ValueError(f"Aucune tarification actuelle pour {bail}")
-
-        ancien_loyer = tarif_actuel.loyer_hc
+        tarif_reference = bail.get_tarification_avant(date_application)
+        if not tarif_reference:
+            raise ValueError(
+                "Aucune tarification n'est en vigueur avant le "
+                f"{date_application.strftime('%d/%m/%Y')} : impossible de calculer la révision."
+            )
 
         if ancien_indice is None:
-            ancien_indice = tarif_actuel.indice_reference
+            ancien_indice = tarif_reference.indice_reference
+        if not ancien_indice or Decimal(str(ancien_indice)) <= 0:
+            raise ValueError(
+                "L'indice de référence de la tarification en cours n'est pas renseigné."
+            )
 
-        if not ancien_indice:
-            raise ValueError(f"Aucun indice de référence pour {bail}")
+        ancien_indice = Decimal(str(ancien_indice))
+        nouvel_indice = Decimal(str(nouvel_indice))
+        if nouvel_indice <= 0:
+            raise ValueError("Le nouvel indice doit être strictement positif.")
 
-        # Calcul
-        nouveau_loyer = Decimal(ancien_loyer) * (Decimal(nouvel_indice) / Decimal(ancien_indice))
-        nouveau_loyer = nouveau_loyer.quantize(Decimal('0.01'))  # Arrondi à 2 décimales
-
-        variation_pct = float((nouveau_loyer - ancien_loyer) / ancien_loyer * 100)
+        ancien_loyer = tarif_reference.loyer_hc
+        nouveau_loyer = (ancien_loyer * nouvel_indice / ancien_indice).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP
+        )
+        variation_pct = (
+            float((nouveau_loyer - ancien_loyer) / ancien_loyer * 100) if ancien_loyer else 0.0
+        )
 
         logger.info(f"Révision IRL {bail}: {ancien_loyer}€ -> {nouveau_loyer}€ ({variation_pct:+.2f}%)")
 
@@ -162,7 +180,103 @@ class BailCalculator:
             'nouveau_loyer': nouveau_loyer,
             'variation_pct': variation_pct,
             'ancien_indice': ancien_indice,
-            'nouvel_indice': nouvel_indice
+            'nouvel_indice': nouvel_indice,
+            'tarif_reference': tarif_reference,
+        }
+
+    @staticmethod
+    def fin_periode_paiement(bail, debut_periode):
+        """Dernier jour de la période de paiement (mois ou trimestre) qui commence à debut_periode."""
+        mois = 3 if bail.frequence_paiement == 'TRIMESTRIEL' else 1
+        return debut_periode + relativedelta(months=mois) - timedelta(days=1)
+
+    @staticmethod
+    def calculer_montants_periode(bail, debut_periode, fin_periode=None):
+        """
+        Montants dus pour une période de paiement (quittance, avis d'échéance).
+
+        Le montant de chaque tarification est celui d'une période complète. Il est
+        proratisé au nombre de jours réellement couverts :
+          - mois (ou trimestre) d'entrée ou de sortie du locataire ;
+          - révision de loyer qui prend effet en cours de période.
+
+        Args:
+            bail: Instance de Bail
+            debut_periode (date): Premier jour de la période de paiement
+            fin_periode (date): Dernier jour. Si None, déduit de la fréquence du bail.
+
+        Returns:
+            dict: debut, fin (bornes réellement dues), nb_jours_dus, nb_jours_periode,
+                  loyer_hc, charges, taxes, montant_tva, total, segments, est_prorata
+
+        Raises:
+            InvalidPeriodError: la période est entièrement hors des dates du bail.
+            TarificationNotFoundError: un jour dû n'est couvert par aucune tarification.
+        """
+        from .exceptions import InvalidPeriodError, TarificationNotFoundError
+
+        if fin_periode is None:
+            fin_periode = BailCalculator.fin_periode_paiement(bail, debut_periode)
+
+        debut = max(debut_periode, bail.date_debut)
+        fin = min(fin_periode, bail.date_fin) if bail.date_fin else fin_periode
+        if debut > fin:
+            fin_bail = bail.date_fin.strftime('%d/%m/%Y') if bail.date_fin else '...'
+            raise InvalidPeriodError(
+                f"La période du {debut_periode.strftime('%d/%m/%Y')} au "
+                f"{fin_periode.strftime('%d/%m/%Y')} est en dehors du bail "
+                f"(du {bail.date_debut.strftime('%d/%m/%Y')} au {fin_bail})."
+            )
+
+        nb_jours_periode = (fin_periode - debut_periode).days + 1
+        loyer = charges = taxes = Decimal('0')
+        segments = []
+        prochain_jour_attendu = debut
+
+        for tarif in bail.get_tarifications_for_period(debut, fin):  # ordre chronologique
+            seg_debut = max(debut, tarif.date_debut)
+            seg_fin = min(fin, tarif.date_fin) if tarif.date_fin else fin
+            if seg_debut > seg_fin:
+                continue
+            if seg_debut > prochain_jour_attendu:
+                # Trou dans l'historique des tarifs : on refuse plutôt que de
+                # produire un document faux.
+                raise TarificationNotFoundError(prochain_jour_attendu, bail)
+
+            nb_jours = (seg_fin - seg_debut).days + 1
+            ratio = Decimal(nb_jours) / Decimal(nb_jours_periode)
+            loyer += tarif.loyer_hc * ratio
+            charges += tarif.charges * ratio
+            taxes += tarif.taxes * ratio
+            segments.append({'tarif': tarif, 'debut': seg_debut, 'fin': seg_fin, 'nb_jours': nb_jours})
+            prochain_jour_attendu = seg_fin + timedelta(days=1)
+
+        if prochain_jour_attendu <= fin:
+            raise TarificationNotFoundError(prochain_jour_attendu, bail)
+
+        centime = Decimal('0.01')
+        loyer = loyer.quantize(centime, rounding=ROUND_HALF_UP)
+        charges = charges.quantize(centime, rounding=ROUND_HALF_UP)
+        taxes = taxes.quantize(centime, rounding=ROUND_HALF_UP)
+        montant_tva = Decimal('0')
+        if bail.soumis_tva:
+            montant_tva = ((loyer + charges) * bail.taux_tva / 100).quantize(
+                centime, rounding=ROUND_HALF_UP
+            )
+
+        nb_jours_dus = (fin - debut).days + 1
+        return {
+            'debut': debut,
+            'fin': fin,
+            'nb_jours_dus': nb_jours_dus,
+            'nb_jours_periode': nb_jours_periode,
+            'loyer_hc': loyer,
+            'charges': charges,
+            'taxes': taxes,
+            'montant_tva': montant_tva,
+            'total': loyer + charges + taxes + montant_tva,
+            'segments': segments,
+            'est_prorata': nb_jours_dus < nb_jours_periode or len(segments) > 1,
         }
 
     @staticmethod

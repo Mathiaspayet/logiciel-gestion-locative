@@ -208,6 +208,13 @@ CACHES = {
     }
 }
 
+# Les tests (manage.py test) utilisent un cache en memoire, vide a chaque
+# lancement : sinon ils liraient le cache reel sur disque, et un compteur de
+# tentatives de connexion laisse par un lancement precedent ferait echouer
+# les tests de connexion pendant 15 minutes.
+if len(sys.argv) > 1 and sys.argv[1] == 'test':
+    CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
+
 # Logging Configuration
 # https://docs.djangoproject.com/en/6.0/topics/logging/
 
@@ -400,7 +407,6 @@ JAZZMIN_UI_TWEAKS = {
     "sidebar_nav_legacy_style": False,
     "sidebar_nav_flat_style": False,
     "theme": "default",
-    "dark_mode_theme": None,
     "button_classes": {
         "primary": "btn-primary",
         "secondary": "btn-secondary",

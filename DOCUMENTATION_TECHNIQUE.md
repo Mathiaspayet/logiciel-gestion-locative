@@ -38,11 +38,11 @@
 
 ### 1.1 Stack Technologique
 
-*   **Langage** : Python 3.14+
-*   **Framework Web** : Django 6.0
+*   **Langage** : Python 3.11 (image Docker de production ; le poste de développement peut utiliser une version plus récente)
+*   **Framework Web** : Django 5.2 LTS (version exacte épinglée dans `requirements.txt`)
 *   **Base de Données** : SQLite (développement) / PostgreSQL compatible
 *   **Génération PDF** : ReportLab
-*   **Interface Admin (legacy)** : Django Admin avec Jazzmin 3.0.1 (accessible sur `/admin/`)
+*   **Interface Admin (legacy)** : Django Admin avec Jazzmin 3.0.5 (accessible sur `/admin/`)
 *   **Interface Custom (v3.0)** : Django Templates + HTMX + Tailwind CSS (accessible sur `/app/`)
 *   **Templates** : Django Templates
 
@@ -980,6 +980,10 @@ python manage.py migrate
 ```
 
 ### 8.5 Compatibilité Jazzmin / Django 6.0
+
+> **Historique** : le projet est désormais épinglé sur Django 5.2 LTS et
+> Jazzmin 3.0.5 (`requirements.txt`), qui fonctionnent ensemble sans patch.
+> Cette section ne sert que si l'on repasse un jour à Django 6.0.
 
 **Symptôme** :
 ```

@@ -21,6 +21,12 @@ from django.utils import timezone
 class CreditGenerator:
     """Générateur d'échéancier pour les crédits immobiliers."""
 
+    # Champs dont dépend l'échéancier : en modifier un impose de le recalculer.
+    CHAMPS_ECHEANCIER = (
+        'capital_emprunte', 'taux_interet', 'duree_mois',
+        'date_debut', 'type_credit', 'assurance_mensuelle',
+    )
+
     def __init__(self, credit):
         self.credit = credit
 
@@ -88,10 +94,17 @@ class CreditGenerator:
     def creer_echeances_en_base(self):
         """
         Génère et sauvegarde l'échéancier complet en base de données.
-        Supprime l'ancien échéancier s'il existe.
+        Remplace l'ancien échéancier s'il existe, en conservant les échéances
+        déjà marquées payées (même numéro d'échéance).
         Opération atomique : si bulk_create échoue, la suppression est annulée.
         """
         from .models import EcheanceCredit
+
+        paiements = {
+            numero: date_paiement
+            for numero, date_paiement in self.credit.echeances.filter(payee=True)
+            .values_list('numero_echeance', 'date_paiement')
+        }
 
         # Supprimer les échéances existantes
         self.credit.echeances.all().delete()
@@ -109,6 +122,8 @@ class CreditGenerator:
                 interets=e['interets'],
                 assurance=e['assurance'],
                 capital_restant_du=e['capital_restant_du'],
+                payee=e['numero_echeance'] in paiements,
+                date_paiement=paiements.get(e['numero_echeance']),
             )
             for e in echeancier
         ]
@@ -137,7 +152,7 @@ class PatrimoineCalculator:
         Calcule le capital restant dû total de tous les crédits de l'immeuble.
         """
         if target_date is None:
-            target_date = timezone.now().date()
+            target_date = timezone.localdate()
 
         total_crd = Decimal('0')
         for credit in immeuble.credits.all():
@@ -280,7 +295,7 @@ class RentabiliteCalculator:
             return None
 
         if annee is None:
-            annee = timezone.now().year
+            annee = timezone.localdate().year
 
         loyers = RentabiliteCalculator.get_loyers_annuels(immeuble, annee)
         prix = immeuble.cout_total_acquisition
@@ -347,7 +362,7 @@ class RentabiliteCalculator:
             return None
 
         if annee is None:
-            annee = timezone.now().year
+            annee = timezone.localdate().year
 
         bilan = FiscaliteCalculator.generer_bilan_fiscal(immeuble, annee)
         prix = immeuble.cout_total_acquisition
@@ -359,23 +374,38 @@ class RentabiliteCalculator:
         return float(resultat / prix * 100)
 
     @staticmethod
+    def get_loyers_mensuels_en_cours(immeuble, target_date=None):
+        """Loyers HC ramenés au mois des baux en cours (Bail.est_en_cours)."""
+        if target_date is None:
+            target_date = timezone.localdate()
+        total_loyers = Decimal('0')
+        for local in immeuble.locaux.all():
+            bail = local.bail_en_cours(target_date)
+            if bail:
+                tarif = bail.get_tarification_at(target_date)
+                if tarif:
+                    total_loyers += RentabiliteCalculator._loyer_mensuel_equivalent(bail, tarif)
+        return total_loyers
+
+    @staticmethod
+    def get_mensualites_en_cours(immeuble, target_date=None):
+        """Mensualités (assurance comprise) des seuls prêts encore remboursés."""
+        if target_date is None:
+            target_date = timezone.localdate()
+        return sum(
+            (credit.mensualite for credit in immeuble.credits.all()
+             if credit.est_en_cours(target_date)),
+            Decimal('0'),
+        )
+
+    @staticmethod
     def get_cashflow_mensuel(immeuble):
         """
         Calcule le cash-flow mensuel : Loyers mensuels - Mensualités crédits
+        (seuls les baux et les prêts en cours aujourd'hui sont comptés).
         """
-        total_loyers = Decimal('0')
-        for local in immeuble.locaux.all():
-            bail_actif = next(
-                (b for b in local.baux.all() if b.actif and b.date_fin is None), None
-            )
-            if bail_actif:
-                tarif = bail_actif.tarification_actuelle
-                if tarif:
-                    total_loyers += RentabiliteCalculator._loyer_mensuel_equivalent(bail_actif, tarif)
-
-        total_mensualites = sum(
-            (credit.mensualite for credit in immeuble.credits.all()), Decimal('0')
-        )
+        total_loyers = RentabiliteCalculator.get_loyers_mensuels_en_cours(immeuble)
+        total_mensualites = RentabiliteCalculator.get_mensualites_en_cours(immeuble)
 
         return (total_loyers - total_mensualites).quantize(
             Decimal('0.01'), rounding=ROUND_HALF_UP
@@ -387,7 +417,7 @@ class RentabiliteCalculator:
         Synthèse complète de la rentabilité d'un immeuble.
         """
         if annee is None:
-            annee = timezone.now().year
+            annee = timezone.localdate().year
 
         return {
             'annee': annee,
@@ -514,19 +544,8 @@ class RatiosCalculator:
         total_loyers = Decimal('0')
 
         for immeuble in Immeuble.objects.filter(proprietaire=proprietaire):
-            for credit in immeuble.credits.all():
-                total_mensualites += credit.mensualite
-
-            for local in immeuble.locaux.all():
-                bail_actif = next(
-                    (b for b in local.baux.all() if b.actif and b.date_fin is None), None
-                )
-                if bail_actif:
-                    tarif = bail_actif.tarification_actuelle
-                    if tarif:
-                        total_loyers += RentabiliteCalculator._loyer_mensuel_equivalent(
-                            bail_actif, tarif
-                        )
+            total_mensualites += RentabiliteCalculator.get_mensualites_en_cours(immeuble)
+            total_loyers += RentabiliteCalculator.get_loyers_mensuels_en_cours(immeuble)
 
         if total_loyers == 0:
             return None
@@ -582,7 +601,7 @@ class RatiosCalculator:
         from .models import Immeuble
 
         if annee is None:
-            annee = timezone.now().year
+            annee = timezone.localdate().year
 
         immeubles = Immeuble.objects.filter(proprietaire=proprietaire)
         ratios_par_immeuble = []
