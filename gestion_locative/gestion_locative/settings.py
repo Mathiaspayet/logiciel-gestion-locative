@@ -160,6 +160,11 @@ DOSSIER_DONNEES = Path(os.environ.get('DJANGO_DB_PATH', BASE_DIR / 'db.sqlite3')
 MEDIA_URL = '/media/'
 MEDIA_ROOT = Path(os.environ.get('DJANGO_MEDIA_ROOT', DOSSIER_DONNEES / 'media'))
 
+# Archives du NAS (documents des biens), montees dans le conteneur par le
+# docker-compose. Seul core/archives.py y accede : lecture partout, ecriture
+# uniquement dans le dossier choisi pour chaque immeuble. Voir docs/MCP.md.
+ARCHIVES_DIR = Path(os.environ.get('DJANGO_ARCHIVES_DIR', '/archives'))
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/6.0/ref/settings/#default-auto-field
 

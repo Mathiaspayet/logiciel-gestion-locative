@@ -1,6 +1,7 @@
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
@@ -45,6 +46,13 @@ class Immeuble(models.Model):
     frais_notaire = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, verbose_name="Frais de notaire")
     frais_agence = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, verbose_name="Frais d'agence")
     regime_fiscal = models.CharField(max_length=20, choices=REGIME_FISCAL_CHOICES, default='REVENUS_FONCIERS', verbose_name="Régime fiscal")
+    dossier_archives = models.CharField(
+        max_length=500, blank=True, verbose_name="Dossier d'archives",
+        help_text=(
+            "Sous-dossier des archives du NAS où l'application (et Claude) a le droit "
+            "d'enregistrer les documents de ce bien. Vide : aucune écriture."
+        ),
+    )
 
     def __str__(self):
         return f"{self.nom} - {self.ville}"
@@ -892,3 +900,59 @@ class VacanceLocative(models.Model):
         verbose_name = "Vacance locative"
         verbose_name_plural = "Vacances locatives"
         ordering = ['-date_debut']
+
+
+# =============================================================================
+# Connexion de Claude (connecteur MCP, OAuth 2.1) — même principe que l'appli
+# Menus famille : seules les empreintes des codes et jetons sont enregistrées.
+# =============================================================================
+
+class ClientOAuth(models.Model):
+    """Application qui s'est enregistrée pour demander un accès (Claude)."""
+
+    client_id = models.CharField(max_length=64, unique=True)
+    nom = models.CharField(max_length=200, blank=True)
+    redirect_uris = models.JSONField(default=list)
+    cree_le = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "application connectée"
+        verbose_name_plural = "applications connectées"
+
+    def __str__(self):
+        return self.nom or self.client_id
+
+
+class CodeOAuth(models.Model):
+    """Code à usage unique, valable quelques minutes, échangé contre un jeton."""
+
+    code_hash = models.CharField(max_length=64, unique=True)
+    client = models.ForeignKey(ClientOAuth, on_delete=models.CASCADE)
+    utilisateur = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    redirect_uri = models.TextField()
+    code_challenge = models.CharField(max_length=128)
+    scope = models.CharField(max_length=200, blank=True)
+    expire_le = models.DateTimeField()
+
+
+class JetonOAuth(models.Model):
+    """Accès de Claude au compte d'une personne. Supprimer la ligne = déconnecter Claude."""
+
+    client = models.ForeignKey(ClientOAuth, on_delete=models.CASCADE, related_name="jetons")
+    utilisateur = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    acces_hash = models.CharField(max_length=64, unique=True)
+    acces_expire_le = models.DateTimeField()
+    rafraichissement_hash = models.CharField(max_length=64, unique=True)
+    rafraichissement_expire_le = models.DateTimeField()
+    scope = models.CharField(max_length=200, blank=True)
+    cree_le = models.DateTimeField(auto_now_add=True)
+    utilise_le = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-cree_le"]
+        verbose_name = "connexion de Claude"
+        verbose_name_plural = "connexions de Claude"
+
+    def __str__(self):
+        return f"{self.client} → {self.utilisateur}"
+

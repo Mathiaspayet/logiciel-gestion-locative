@@ -1,5 +1,27 @@
 # Changelog - Gestion Locative
 
+## [2026-11-30] - Connecteur Claude (MCP), étape 1
+
+Claude peut se connecter à l'application, comme pour l'appli Menus famille
+(mode d'emploi : `docs/MCP.md`).
+
+- **Connexion sécurisée** : `/mcp` + OAuth 2.1 (enregistrement automatique,
+  PKCE, jetons renouvelés, seules leurs empreintes sont stockées), repris de
+  Menus famille. Connexions visibles et révocables dans **Réglages**.
+- **Outils** : `lire_patrimoine`, `lire_immeuble`, `lire_bail`, `lire_finances`,
+  `lister_alertes`, `preparer_document` (quittance, avis d'échéance,
+  régularisation, courrier de révision : montants + lien de téléchargement
+  valable 7 jours + rangement facultatif dans les archives),
+  `explorer_archives`, `definir_dossier_archives`.
+- **Archives du NAS** (`core/archives.py`) : lecture partout, écriture
+  uniquement dans le dossier choisi pour chaque bien, nouveaux fichiers
+  seulement (jamais d'écrasement, de déplacement ni de suppression), aucun
+  chemin hors du dossier partagé. Dossier choisi dans la fiche de l'immeuble
+  ou avec Claude.
+- Nouvelle page **Réglages** (adresse du connecteur, connexions de Claude,
+  état des archives).
+- 15 tests ajoutés (95 au total).
+
 ## [2026-11-30] - Suppression de l'ancienne interface d'administration
 
 Toute la gestion se fait désormais dans `/app/`. La suite passe à 80 tests.

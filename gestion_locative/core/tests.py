@@ -1269,3 +1269,311 @@ class DatesDesFormulairesTests(ConnecteFixture):
     def test_local_unique_preselectionne(self):
         html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/vacances/creer/').content.decode()
         self.assertIn(f'<option value="{self.local.pk}" selected>', html)
+
+
+# =============================================================================
+# Connecteur Claude (MCP) : connexion OAuth, outils, archives du NAS
+# =============================================================================
+import base64  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
+from urllib.parse import parse_qs, urlsplit  # noqa: E402
+
+from core.models import JetonOAuth  # noqa: E402
+
+RETOUR_CLAUDE = "https://claude.ai/api/mcp/auth_callback"
+VERIFICATEUR = "v" * 50
+CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFICATEUR.encode()).digest()).rstrip(b"=").decode()
+
+
+class McpFixture(BaseFixture):
+    """Données de test + parcours de connexion de Claude (comme dans Menus famille)."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = User.objects.create_user('gestionnaire', password='motdepasse-solide-1')
+        self.aujourd_hui = timezone.localdate()
+        debut = self.aujourd_hui - timedelta(days=500)
+        self.bail = Bail.objects.create(local=self.local, date_debut=debut, depot_garantie=Decimal("600"))
+        BailTarification.objects.create(
+            bail=self.bail, date_debut=debut, loyer_hc=Decimal("600"), charges=Decimal("50"),
+            indice_reference=Decimal("140.00"), trimestre_reference="T1 2025",
+        )
+        Occupant.objects.create(bail=self.bail, nom="Martin", prenom="Claire", role='LOCATAIRE',
+                                email="claire@example.com")
+
+        # Archives du NAS simulées dans un dossier temporaire
+        self.archives = Path(tempfile.mkdtemp())
+        (self.archives / "Residence A" / "Factures").mkdir(parents=True)
+        (self.archives / "Residence A" / "Factures" / "edf.pdf").write_bytes(b"%PDF-1.4 existant")
+        (self.archives / "Autre bien").mkdir()
+        (self.archives / "@eaDir").mkdir()
+        self.reglages = override_settings(ARCHIVES_DIR=self.archives)
+        self.reglages.enable()
+
+    def tearDown(self):
+        self.reglages.disable()
+        shutil.rmtree(self.archives, ignore_errors=True)
+        super().tearDown()
+
+    def connecter(self):
+        """Enregistrement → autorisation → échange du code. Renvoie les jetons."""
+        meta = self.client.get("/.well-known/oauth-authorization-server").json()
+        r = self.client.post(urlsplit(meta["registration_endpoint"]).path, data=json.dumps(
+            {"client_name": "Claude", "redirect_uris": [RETOUR_CLAUDE], "token_endpoint_auth_method": "none"}),
+            content_type="application/json")
+        self.assertEqual(r.status_code, 201)
+        client_id = r.json()["client_id"]
+        params = {"response_type": "code", "client_id": client_id, "redirect_uri": RETOUR_CLAUDE, "state": "xyz",
+                  "code_challenge": CHALLENGE, "code_challenge_method": "S256", "scope": "gestion"}
+        self.client.force_login(self.user)
+        self.assertContains(self.client.get("/oauth/autoriser/", params), "Autoriser Claude ?")
+        r = self.client.post("/oauth/autoriser/", {**params, "decision": "autoriser"})
+        self.client.logout()
+        q = parse_qs(urlsplit(r["Location"]).query)
+        self.assertEqual(q["state"], ["xyz"])
+        r = self.client.post("/oauth/jeton/", {"grant_type": "authorization_code", "code": q["code"][0],
+                                               "redirect_uri": RETOUR_CLAUDE, "client_id": client_id,
+                                               "code_verifier": VERIFICATEUR})
+        self.assertEqual(r.status_code, 200, r.content)
+        return {**r.json(), "client_id": client_id}
+
+    def rpc(self, jeton, methode, params=None):
+        r = self.client.post("/mcp", data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": methode,
+                                                      "params": params or {}}),
+                             content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {jeton}")
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()
+
+    def outil(self, jeton, nom, **arguments):
+        resultat = self.rpc(jeton, "tools/call", {"name": nom, "arguments": arguments})["result"]
+        texte = resultat["content"][0]["text"]
+        return resultat["isError"], (texte if resultat["isError"] else json.loads(texte))
+
+
+class McpConnexionTests(McpFixture):
+
+    def test_sans_jeton_claude_est_invite_a_se_connecter(self):
+        r = self.client.post("/mcp", data="{}", content_type="application/json")
+        self.assertEqual(r.status_code, 401)
+        self.assertIn('resource_metadata="https://testserver/.well-known/oauth-protected-resource/mcp"',
+                      r["WWW-Authenticate"])
+        r = self.client.post("/mcp", data="{}", content_type="application/json", HTTP_AUTHORIZATION="Bearer faux")
+        self.assertIn('error="invalid_token"', r["WWW-Authenticate"])
+
+    def test_parcours_complet_et_liste_des_outils(self):
+        jetons = self.connecter()
+        init = self.rpc(jetons["access_token"], "initialize", {"protocolVersion": "2025-06-18"})
+        self.assertEqual(init["result"]["serverInfo"]["name"], "gestion-locative")
+        noms = {t["name"] for t in self.rpc(jetons["access_token"], "tools/list")["result"]["tools"]}
+        self.assertEqual(noms, {
+            "lire_patrimoine", "lire_immeuble", "lire_bail", "lire_finances", "lister_alertes",
+            "preparer_document", "explorer_archives", "definir_dossier_archives",
+        })
+
+    def test_renouvellement_du_jeton(self):
+        jetons = self.connecter()
+        r = self.client.post("/oauth/jeton/", {"grant_type": "refresh_token",
+                                               "refresh_token": jetons["refresh_token"],
+                                               "client_id": jetons["client_id"]})
+        self.rpc(r.json()["access_token"], "ping")
+        r = self.client.post("/mcp", data="{}", content_type="application/json",
+                             HTTP_AUTHORIZATION=f"Bearer {jetons['access_token']}")
+        self.assertEqual(r.status_code, 401)  # l'ancien accès ne sert plus
+
+    def test_autorisation_passe_par_la_connexion_de_l_application(self):
+        meta = self.client.post("/oauth/enregistrer/", data=json.dumps({"redirect_uris": [RETOUR_CLAUDE]}),
+                                content_type="application/json").json()
+        params = {"response_type": "code", "client_id": meta["client_id"], "redirect_uri": RETOUR_CLAUDE,
+                  "state": "s", "code_challenge": CHALLENGE, "code_challenge_method": "S256"}
+        r = self.client.get("/oauth/autoriser/", params)
+        self.assertTrue(r["Location"].startswith("/app/login/?next="))
+        self.client.force_login(self.user)
+        r = self.client.post("/oauth/autoriser/", {**params, "decision": "refuser"})
+        self.assertIn("error=access_denied", r["Location"])
+
+    def test_securite(self):
+        # Adresse de retour étrangère, mauvais vérificateur PKCE, origine étrangère
+        r = self.client.post("/oauth/enregistrer/", data=json.dumps({"redirect_uris": ["https://pirate.example/cb"]}),
+                             content_type="application/json")
+        self.assertEqual(r.status_code, 400)
+        meta = self.client.post("/oauth/enregistrer/", data=json.dumps({"redirect_uris": [RETOUR_CLAUDE]}),
+                                content_type="application/json").json()
+        self.client.force_login(self.user)
+        code = parse_qs(urlsplit(self.client.post("/oauth/autoriser/", {
+            "response_type": "code", "client_id": meta["client_id"], "redirect_uri": RETOUR_CLAUDE,
+            "code_challenge": CHALLENGE, "code_challenge_method": "S256", "decision": "autoriser",
+        })["Location"]).query)["code"][0]
+        r = self.client.post("/oauth/jeton/", {"grant_type": "authorization_code", "code": code,
+                                               "redirect_uri": RETOUR_CLAUDE, "client_id": meta["client_id"],
+                                               "code_verifier": "w" * 50})
+        self.assertEqual(r.json()["error"], "invalid_grant")
+        self.client.logout()
+
+        jeton = self.connecter()["access_token"]
+        r = self.client.post("/mcp", data="{}", content_type="application/json",
+                             HTTP_ORIGIN="https://pirate.example", HTTP_AUTHORIZATION=f"Bearer {jeton}")
+        self.assertEqual(r.status_code, 403)
+
+    def test_retirer_une_connexion_depuis_les_reglages(self):
+        jeton = self.connecter()["access_token"]
+        self.client.force_login(self.user)
+        page = self.client.get('/app/reglages/')
+        self.assertContains(page, 'https://testserver/mcp')
+        self.assertContains(page, 'Retirer')
+        self.client.post('/app/reglages/', {'retirer_connexion': JetonOAuth.objects.get().pk})
+        self.client.logout()
+        r = self.client.post("/mcp", data="{}", content_type="application/json",
+                             HTTP_AUTHORIZATION=f"Bearer {jeton}")
+        self.assertEqual(r.status_code, 401)
+
+
+class McpOutilsTests(McpFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.jeton = self.connecter()["access_token"]
+
+    def test_consultation(self):
+        erreur, patrimoine = self.outil(self.jeton, "lire_patrimoine")
+        self.assertFalse(erreur)
+        local = patrimoine["immeubles"][0]["locaux"][0]
+        self.assertEqual(local["bail_en_cours"]["id"], self.bail.pk)
+        self.assertEqual(local["bail_en_cours"]["tarif_en_vigueur"]["loyer_hc"], "600.00")
+
+        erreur, bail = self.outil(self.jeton, "lire_bail", bail_id=self.bail.pk)
+        self.assertEqual(bail["occupants"][0]["email"], "claire@example.com")
+        self.assertEqual(len(bail["tarifications"]), 1)
+
+        erreur, immeuble = self.outil(self.jeton, "lire_immeuble", immeuble_id=self.immeuble.pk)
+        self.assertEqual(immeuble["indicateurs"]["loyers_hc_mensuels_en_cours"], "600.00")
+
+        erreur, finances = self.outil(self.jeton, "lire_finances", immeuble_id=self.immeuble.pk)
+        self.assertIn("resultat_foncier", finances["bilan_fiscal"])
+
+        erreur, message = self.outil(self.jeton, "lire_bail", bail_id=9999)
+        self.assertTrue(erreur)
+        self.assertIn("introuvable", message)
+        erreur, message = self.outil(self.jeton, "lire_bail", bail_id="1")
+        self.assertIn("integer", message)
+
+    def test_alertes(self):
+        erreur, resultat = self.outil(self.jeton, "lister_alertes")
+        types = {a["type"] for a in resultat["alertes"]}
+        self.assertIn("revision_loyer", types)  # tarif de plus d'un an avec indice
+        self.assertIn("archives", types)        # aucun dossier choisi
+
+    def test_quittance_et_lien_de_telechargement(self):
+        mois = self.aujourd_hui.strftime('%Y-%m')
+        erreur, doc = self.outil(self.jeton, "preparer_document", type="quittance",
+                                 bail_id=self.bail.pk, mois=[mois])
+        self.assertFalse(erreur, doc)
+        self.assertEqual(doc["montants"]["periodes"][0]["total"], "650.00")
+        self.assertIsNone(doc["archive"])
+
+        chemin = urlsplit(doc["lien_telechargement"]).path
+        self.assertEqual(self.client.get(chemin).status_code, 302)  # connexion exigée
+        self.client.force_login(self.user)
+        reponse = self.client.get(chemin)
+        self.assertEqual(reponse["Content-Type"], "application/pdf")
+        self.assertTrue(reponse.content.startswith(b"%PDF"))
+        self.assertEqual(self.client.get(chemin[:-5] + "abcd/").status_code, 404)  # jeton falsifié
+
+    def test_regularisation_enregistree_seulement_sur_demande(self):
+        annee = self.aujourd_hui.year - 1
+        erreur, doc = self.outil(self.jeton, "preparer_document", type="regularisation", bail_id=self.bail.pk,
+                                 date_debut=f"{annee}-01-01", date_fin=f"{annee}-12-31")
+        self.assertFalse(erreur, doc)
+        self.assertIn("solde", doc["montants"])
+        self.assertFalse(Regularisation.objects.exists())
+        # Le lien ne l'enregistre pas non plus
+        self.client.force_login(self.user)
+        self.client.get(urlsplit(doc["lien_telechargement"]).path)
+        self.assertFalse(Regularisation.objects.exists())
+
+        self.outil(self.jeton, "preparer_document", type="regularisation", bail_id=self.bail.pk,
+                   date_debut=f"{annee}-01-01", date_fin=f"{annee}-12-31", enregistrer_regularisation=True)
+        self.assertEqual(Regularisation.objects.count(), 1)
+
+    def test_revision_et_erreurs(self):
+        erreur, doc = self.outil(self.jeton, "preparer_document", type="revision_loyer", bail_id=self.bail.pk,
+                                 nouvel_indice=147, trimestre="T1 2026",
+                                 date_application=self.aujourd_hui.isoformat())
+        self.assertEqual(doc["montants"]["nouveau_loyer_hc"], "630.00")  # 600 x 147 / 140
+        erreur, message = self.outil(self.jeton, "preparer_document", type="quittance",
+                                     bail_id=self.bail.pk, mois=["2001-01"])
+        self.assertTrue(erreur)
+        self.assertIn("en dehors du bail", message)
+
+    def test_archiver_dans_le_dossier_du_bien_seulement(self):
+        mois = self.aujourd_hui.strftime('%Y-%m')
+        erreur, message = self.outil(self.jeton, "preparer_document", type="quittance", bail_id=self.bail.pk,
+                                     mois=[mois], archiver=True)
+        self.assertTrue(erreur)
+        self.assertIn("Aucun dossier d'archives", message)
+
+        erreur, resultat = self.outil(self.jeton, "definir_dossier_archives", immeuble_id=self.immeuble.pk,
+                                      chemin="Residence A/Factures")
+        self.assertFalse(erreur, resultat)
+        for _ in range(2):
+            erreur, doc = self.outil(self.jeton, "preparer_document", type="quittance", bail_id=self.bail.pk,
+                                     mois=[mois], archiver=True)
+        fichiers = sorted(p.name for p in (self.archives / "Residence A" / "Factures").iterdir())
+        self.assertEqual(len(fichiers), 3)  # edf.pdf + 2 quittances (la 2e suffixée « -2 »)
+        self.assertTrue(any(n.endswith("-2.pdf") for n in fichiers))
+        self.assertEqual((self.archives / "Residence A" / "Factures" / "edf.pdf").read_bytes(),
+                         b"%PDF-1.4 existant")
+
+        # Le fichier archivé s'ouvre depuis l'application (connexion exigée)
+        self.client.force_login(self.user)
+        reponse = self.client.get(urlsplit(doc["archive"]["lien"]).path + "?" + urlsplit(doc["archive"]["lien"]).query)
+        self.assertEqual(reponse["Content-Type"], "application/pdf")
+
+    def test_archives_protegees(self):
+        erreur, contenu = self.outil(self.jeton, "explorer_archives")
+        self.assertEqual({d["nom"] for d in contenu["dossiers"]}, {"Residence A", "Autre bien"})  # @eaDir masqué
+        erreur, contenu = self.outil(self.jeton, "explorer_archives", chemin="Residence A/Factures")
+        self.assertEqual(contenu["fichiers"][0]["nom"], "edf.pdf")
+
+        for chemin in ("../", "Residence A/../../etc", "/etc"):
+            erreur, message = self.outil(self.jeton, "explorer_archives", chemin=chemin)
+            self.assertTrue(erreur, chemin)
+        # Lien symbolique qui pointe hors des archives
+        dehors = Path(tempfile.mkdtemp())
+        os.symlink(dehors, self.archives / "raccourci")
+        erreur, message = self.outil(self.jeton, "explorer_archives", chemin="raccourci")
+        self.assertTrue(erreur)
+        self.assertIn("sort du dossier", message)
+        erreur, message = self.outil(self.jeton, "definir_dossier_archives",
+                                     immeuble_id=self.immeuble.pk, chemin="raccourci")
+        self.assertTrue(erreur)
+        shutil.rmtree(dehors)
+
+        # Racine et dossier inexistant refusés comme dossier d'écriture
+        for chemin in ("/", "Inexistant"):
+            erreur, message = self.outil(self.jeton, "definir_dossier_archives",
+                                         immeuble_id=self.immeuble.pk, chemin=chemin)
+            self.assertTrue(erreur, chemin)
+        self.immeuble.refresh_from_db()
+        self.assertEqual(self.immeuble.dossier_archives, "")
+
+    def test_fichier_html_des_archives_telecharge_pas_affiche(self):
+        (self.archives / "Autre bien" / "page.html").write_text("<script>alert(1)</script>")
+        self.client.force_login(self.user)
+        reponse = self.client.get('/app/archives/fichier/', {'chemin': 'Autre bien/page.html'})
+        self.assertTrue(reponse['Content-Disposition'].startswith('attachment'))
+        self.assertEqual(reponse['Content-Type'], 'application/octet-stream')
+        self.assertEqual(self.client.get('/app/archives/fichier/', {'chemin': '../x'}).status_code, 404)
+
+    def test_dossier_choisi_depuis_la_fiche_immeuble(self):
+        self.client.force_login(self.user)
+        donnees = {'nom': self.immeuble.nom, 'adresse': 'a', 'ville': 'Lyon', 'code_postal': '69001',
+                   'regime_fiscal': 'REVENUS_FONCIERS', 'dossier_archives': 'Inexistant'}
+        reponse = self.client.post(f'/app/immeubles/{self.immeuble.pk}/modifier/', donnees)
+        self.assertContains(reponse, "existe pas")
+        donnees['dossier_archives'] = '/Autre bien/'
+        self.client.post(f'/app/immeubles/{self.immeuble.pk}/modifier/', donnees)
+        self.immeuble.refresh_from_db()
+        self.assertEqual(self.immeuble.dossier_archives, 'Autre bien')

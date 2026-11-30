@@ -1393,3 +1393,83 @@ class MotDePasseView(PasswordChangeView):
     def form_valid(self, form):
         messages.success(self.request, "Mot de passe modifie.")
         return super().form_valid(form)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Connecteur Claude : documents, archives du NAS, réglages
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@login_required
+def document_lien_view(request, jeton):
+    """Lien de téléchargement donné par Claude : refabrique le PDF décrit par le jeton signé.
+
+    Le jeton est infalsifiable et expire après 7 jours ; la page exige d'être
+    connecté. Elle n'enregistre jamais rien (une régularisation n'est enregistrée
+    que par l'outil de Claude, et seulement si on le lui demande).
+    """
+    from django.core import signing
+    from core import documents
+
+    try:
+        params = documents.params_du_jeton(jeton)
+    except signing.SignatureExpired:
+        return HttpResponse("Ce lien a expiré : redemandez le document à Claude.", status=410,
+                            content_type='text/plain; charset=utf-8')
+    except signing.BadSignature:
+        raise Http404("Lien invalide")
+    try:
+        document = documents.produire_document(params, enregistrer_regularisation=False)
+    except documents.ErreurDocument as erreur:
+        return HttpResponse(str(erreur), status=400, content_type='text/plain; charset=utf-8')
+
+    reponse = HttpResponse(document['pdf'], content_type='application/pdf')
+    reponse['Content-Disposition'] = _disposition('inline', document['nom_fichier'])
+    return reponse
+
+
+def _disposition(mode, nom_fichier):
+    """En-tête Content-Disposition avec un nom de fichier accentué (RFC 6266)."""
+    from urllib.parse import quote
+    nom_ascii = nom_fichier.encode('ascii', 'replace').decode().replace('?', '_').replace('"', '')
+    return f'{mode}; filename="{nom_ascii}"; filename*=UTF-8\'\'{quote(nom_fichier)}'
+
+
+# Types ouverts directement dans le navigateur ; tout le reste est téléchargé,
+# pour qu'un fichier HTML des archives ne s'exécute jamais dans l'application.
+TYPES_AFFICHABLES = {'.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg',
+                     '.jpeg': 'image/jpeg', '.txt': 'text/plain; charset=utf-8'}
+
+
+@login_required
+def archives_fichier_view(request):
+    """Ouvre un fichier des archives du NAS (lecture seule)."""
+    from django.http import FileResponse
+    from core import archives
+
+    try:
+        chemin = archives.fichier_lisible(request.GET.get('chemin', ''))
+    except archives.ErreurArchives:
+        raise Http404("Fichier introuvable")
+    type_contenu = TYPES_AFFICHABLES.get(chemin.suffix.lower())
+    reponse = FileResponse(open(chemin, 'rb'), content_type=type_contenu or 'application/octet-stream')
+    reponse['Content-Disposition'] = _disposition('inline' if type_contenu else 'attachment', chemin.name)
+    return reponse
+
+
+@login_required
+def reglages_view(request):
+    """Réglages : connexions de Claude, archives du NAS."""
+    from core import archives, oauth
+    from core.models import JetonOAuth
+
+    if request.method == 'POST' and request.POST.get('retirer_connexion'):
+        JetonOAuth.objects.filter(pk=request.POST['retirer_connexion']).delete()
+        messages.success(request, "Connexion de Claude retirée : il devra être autorisé à nouveau.")
+        return redirect('app_reglages')
+
+    return render(request, 'app/reglages.html', {
+        'url_connecteur': oauth.url_mcp(request),
+        'connexions': JetonOAuth.objects.select_related('client', 'utilisateur'),
+        'archives_disponibles': archives.disponibles(),
+        'immeubles': Immeuble.objects.order_by('nom'),
+    })

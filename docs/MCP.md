@@ -1,0 +1,140 @@
+# Connecter Claude à la gestion locative (serveur MCP)
+
+L'application contient un **serveur MCP** : une porte d'entrée qui permet à Claude
+(sur le web, l'ordinateur ou le téléphone) de **consulter** vos biens, baux et
+finances, de **préparer** des documents (quittances, avis d'échéance,
+régularisations, courriers de révision) et de les **ranger** dans vos archives
+du NAS.
+
+Même fonctionnement que le connecteur de l'appli Menus famille. Rien à payer en
+plus : Claude utilise votre abonnement habituel.
+
+## Ce qu'il faut avant
+
+- L'application est accessible en **HTTPS depuis Internet** (proxy inversé du NAS).
+  Claude se connecte depuis les serveurs d'Anthropic, pas depuis votre maison.
+- Un compte dans l'application (celui avec lequel vous vous connectez à `/app/`).
+
+Dans la suite, `https://gestion.exemple.synology.me` est à remplacer par l'adresse
+de votre application. L'adresse exacte du connecteur est affichée dans
+**Réglages** (menu de gauche).
+
+## Ajouter le connecteur dans Claude (une fois)
+
+1. Sur [claude.ai](https://claude.ai), ouvrez **Personnaliser → Connecteurs**
+   (lien direct : <https://claude.ai/customize/connectors>).
+2. Cliquez sur **Ajouter**, puis **Ajouter un connecteur personnalisé**.
+3. Nom : `Gestion locative`. URL du serveur MCP :
+   `https://gestion.exemple.synology.me/mcp` (avec `/mcp` à la fin). **Continuer**.
+4. Pour l'authentification, **gardez les options marquées « Détecté »**, puis **Ajouter**.
+5. Cliquez sur **Connecter** : la page de connexion de l'application s'ouvre.
+   Connectez-vous avec votre compte habituel, puis cliquez sur **Autoriser**.
+6. C'est prêt. Le connecteur est aussi disponible dans l'appli Claude du téléphone.
+
+## Exemples de demandes
+
+- « Qu'est-ce qui demande mon attention dans la gestion locative ? »
+- « Prépare la quittance de mars pour l'appartement A1 et range-la dans les archives. »
+- « Calcule la régularisation de charges 2025 du bail de l'appartement A2, sans l'enregistrer. »
+- « L'IRL du 3e trimestre est à 147,20 : prépare les courriers de révision. »
+- « Montre-moi les dossiers des archives, on va choisir celui de chaque bien. »
+
+## Ce que Claude peut faire (outils)
+
+| Outil | Rôle |
+|---|---|
+| `lire_patrimoine` | vue d'ensemble : immeubles, locaux, baux en cours, loyers, identifiants |
+| `lire_immeuble` | un immeuble : indicateurs, tous les baux, crédits, clés de répartition |
+| `lire_bail` | un bail : occupants (e-mail, téléphone), tarifications, régularisations |
+| `lire_finances` | dépenses, charges fiscales et bilan fiscal d'une année |
+| `lister_alertes` | tarifs manquants, révisions possibles, locataires sans e-mail… |
+| `preparer_document` | quittance, avis d'échéance, régularisation, courrier de révision (PDF) |
+| `explorer_archives` | parcourir les dossiers des archives du NAS (lecture seule) |
+| `definir_dossier_archives` | choisir le dossier où les documents d'un bien peuvent être rangés |
+
+Dans Claude, chaque outil peut être réglé sur *Toujours autoriser*, *Demander* ou
+*Bloqué* (page du connecteur → permissions des outils). Conseil : laissez
+`definir_dossier_archives` sur *Demander*.
+
+`preparer_document` renvoie un **lien de téléchargement** (valable 7 jours) : il
+faut être connecté à l'application pour l'ouvrir. Le lien refabrique le document à
+la demande et n'enregistre jamais rien. Une régularisation n'est ajoutée à
+l'historique du bail que si vous le demandez explicitement à Claude.
+
+## Archives du NAS : ce que l'application a le droit de faire
+
+Le dossier de vos biens est **partagé avec l'application** (voir l'installation
+ci-dessous). Les règles sont dans le code (`gestion_locative/core/archives.py`) :
+
+- **Lecture** : partout dans ce dossier, pour le parcourir.
+- **Écriture** : uniquement dans le **dossier choisi pour chaque bien**
+  (fiche de l'immeuble → *Modifier*, ou avec Claude), et uniquement des
+  **nouveaux fichiers**. Jamais d'écrasement : si un fichier du même nom existe,
+  le nouveau reçoit un suffixe « -2 ». Jamais de déplacement ni de suppression.
+- Impossible de sortir du dossier partagé (« .. », liens symboliques…).
+- Un bien sans dossier choisi : rien ne peut y être enregistré.
+
+### Installation : partager le dossier avec l'application (une fois)
+
+Le conteneur ne voit que ce qu'on lui donne. On lui ajoute une ligne dans
+`/volume1/docker/gestion-locative/docker-compose.yml`, sous `volumes:` du service
+`gestion-locative` :
+
+```yaml
+      # Archives des biens (lecture partout, écriture limitée par l'application)
+      - "/volume1/CHEMIN/DE/VOS/ARCHIVES:/archives"
+```
+
+Sans SSH :
+
+1. **File Station** → `docker/gestion-locative` → clic droit sur
+   `docker-compose.yml` → **Ouvrir avec Éditeur de texte**, ajoutez la ligne
+   (guillemets compris : le chemin peut contenir des espaces), **Enregistrer**.
+2. **Panneau de configuration → Planificateur de tâches → Créer → Tâche planifiée
+   → Script défini par l'utilisateur**. Utilisateur : `root`. Programmer :
+   **Exécuter à la date suivante** (aujourd'hui), **Ne pas répéter**. Script :
+
+   ```bash
+   cd /volume1/docker/gestion-locative && docker compose up -d
+   ```
+
+3. Sélectionnez la tâche → **Exécuter**. L'application redémarre (quelques
+   secondes) avec le dossier partagé.
+4. Vérifiez dans **Réglages** : « Le dossier des archives est accessible ».
+
+## Retirer l'accès à Claude
+
+- **Dans Claude** : page des connecteurs → Gestion locative → **Déconnecter**.
+- **Dans l'application** : **Réglages → Connexions de Claude → Retirer l'accès**.
+
+Sans aucune utilisation pendant 90 jours, la connexion expire d'elle-même.
+
+## En cas de problème
+
+| Symptôme | Que faire |
+|---|---|
+| « Couldn't reach the MCP server » | L'adresse doit être en `https://` et finir par `/mcp`. Ouverte dans un navigateur en 4G, elle doit afficher une erreur 401 (« Connexion à l'application nécessaire ») : c'est **normal**, le serveur répond. |
+| « Bad Request (400) » sur la page de connexion | Le domaine manque dans `DJANGO_ALLOWED_HOSTS` (fichier `.env` du NAS). |
+| « Cette application n'est pas enregistrée » | Retirer le connecteur dans Claude et l'ajouter à nouveau. |
+| Claude ne voit pas les nouveaux outils après une mise à jour | Dans Claude, déconnecter puis reconnecter le connecteur. |
+| « Le dossier des archives n'est pas accessible » | La ligne `volumes` manque ou le chemin est faux (voir l'installation ci-dessus). |
+
+Les messages d'erreur détaillés sont dans le journal du conteneur
+`gestion_locative` (Container Manager → Conteneur → Journal).
+
+## Pour les curieux : comment ça marche
+
+- `/mcp` reçoit des messages JSON-RPC (transport « Streamable HTTP » de MCP,
+  réponses JSON simples, sans session). Code : `core/mcp.py` (le serveur),
+  `core/mcp_outils.py` (les outils), `core/documents.py` (les PDF).
+- La connexion suit la spécification d'autorisation MCP (OAuth 2.1) : découverte
+  (`/.well-known/...`), enregistrement automatique de Claude, code avec PKCE,
+  jetons renouvelés. Seule l'empreinte des jetons est enregistrée en base
+  (`core/oauth.py`, repris de l'appli Menus famille).
+- Seules les adresses de retour de Claude sont acceptées.
+
+### Avec Claude Code (facultatif)
+
+```bash
+claude mcp add --transport http gestion-locative https://gestion.exemple.synology.me/mcp
+```
