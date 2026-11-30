@@ -37,6 +37,13 @@ cd gestion_locative
 DJANGO_DEBUG=True python manage.py test core
 ```
 
+## 🤖 Connecteur Claude (MCP)
+
+Claude (web, ordinateur, téléphone) peut consulter les biens et les baux, préparer
+quittances, régularisations et courriers de révision, et les ranger dans les
+archives du NAS (uniquement dans le dossier choisi pour chaque bien). Mode
+d'emploi : [docs/MCP.md](docs/MCP.md).
+
 ## ✨ Fonctionnalités Principales
 
 ### 🏢 Gestion des Biens

@@ -595,6 +595,12 @@ class PDFGenerator:
         self.p.drawString(10*cm, y, f"PROVISIONS VERSÉES : -{format_euro(total_provisions)}")
 
         solde = total_part_locataire - total_provisions
+        # Montants du décompte, lisibles après la génération (connecteur Claude).
+        self.resultat_regularisation = {
+            'total_reel': total_part_locataire.quantize(CENTIME, rounding=ROUND_HALF_UP),
+            'provisions': total_provisions.quantize(CENTIME, rounding=ROUND_HALF_UP),
+            'solde': solde.quantize(CENTIME, rounding=ROUND_HALF_UP),
+        }
         y -= 1.5*cm
         self.p.setFont("Helvetica-Bold", 14)
         if solde > 0:

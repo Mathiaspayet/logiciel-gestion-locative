@@ -114,6 +114,11 @@ urlpatterns = [
     # Quittances du mois d'un immeuble (ZIP)
     path('immeubles/<int:pk>/quittances-zip/', views_app.quittances_zip_view, name='app_quittances_zip'),
 
+    # Connecteur Claude : documents preparés, archives du NAS, réglages
+    path('documents/<str:jeton>/', views_app.document_lien_view, name='app_document_lien'),
+    path('archives/fichier/', views_app.archives_fichier_view, name='app_archives_fichier'),
+    path('reglages/', views_app.reglages_view, name='app_reglages'),
+
     # Patrimoine
     path('patrimoine/', views_app.patrimoine_dashboard_view, name='app_patrimoine'),
     path('immeubles/<int:pk>/fiscal/', views_app.bilan_fiscal_view, name='app_bilan_fiscal'),

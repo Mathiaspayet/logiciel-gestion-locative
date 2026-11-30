@@ -26,6 +26,12 @@ services:
       - gestion-db:/app/data
       # Logs sur le NAS
       - /volume1/docker/gestion-locative/logs:/app/logs
+      # Archives des biens (documents), pour le connecteur Claude : lecture
+      # partout, écriture uniquement dans le dossier choisi pour chaque bien
+      # (règles dans core/archives.py). Remplacer le chemin de gauche par le
+      # dossier du NAS, guillemets compris, puis enlever le « # ».
+      # Voir docs/MCP.md, « Archives du NAS ».
+      # - "/volume1/CHEMIN/DE/VOS/ARCHIVES:/archives"
     labels:
       - "com.centurylinklabs.watchtower.scope=gestion-locative"
 

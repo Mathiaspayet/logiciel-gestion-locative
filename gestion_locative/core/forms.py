@@ -79,6 +79,7 @@ class ImmeubleForm(forms.ModelForm):
         fields = [
             'nom', 'proprietaire', 'adresse', 'ville', 'code_postal',
             'regime_fiscal', 'prix_achat', 'date_achat', 'frais_notaire', 'frais_agence',
+            'dossier_archives',
         ]
         widgets = {
             'adresse': forms.Textarea(attrs={'rows': 2}),
@@ -95,6 +96,18 @@ class ImmeubleForm(forms.ModelForm):
         self.fields['date_achat'].required = False
         self.fields['frais_notaire'].required = False
         self.fields['frais_agence'].required = False
+        self.fields['dossier_archives'].widget.attrs['placeholder'] = 'ex. Appart A/Documents gestion'
+
+    def clean_dossier_archives(self):
+        """Même contrôle que le connecteur Claude : dossier existant, dans les archives."""
+        from core import archives
+        valeur = self.cleaned_data.get('dossier_archives', '').strip()
+        if not valeur:
+            return ''
+        try:
+            return archives.verifier_dossier_ecriture(valeur)
+        except archives.ErreurArchives as erreur:
+            raise forms.ValidationError(str(erreur))
 
 
 # ─── Local ────────────────────────────────────────────────────────────────────

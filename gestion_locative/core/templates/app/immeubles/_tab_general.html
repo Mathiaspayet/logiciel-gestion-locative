@@ -23,6 +23,10 @@
                 <dt class="text-sm text-gray-500">Taux d'occupation</dt>
                 <dd class="text-sm font-medium text-gray-900">{{ taux_occupation|pct }}</dd>
             </div>
+            <div class="sm:col-span-2">
+                <dt class="text-sm text-gray-500">Dossier d'archives (NAS)</dt>
+                <dd class="text-sm font-medium text-gray-900 break-all">{% if immeuble.dossier_archives %}{{ immeuble.dossier_archives }}{% else %}<span class="font-normal text-gray-400">aucun : rien ne peut y être enregistré</span>{% endif %}</dd>
+            </div>
         </dl>
     </div>
 

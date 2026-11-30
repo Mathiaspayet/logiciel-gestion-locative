@@ -1,0 +1,68 @@
+{% extends "app/base.html" %}
+
+{% block title %}Réglages - Gestion Locative{% endblock %}
+{% block page_title %}Réglages{% endblock %}
+
+{% block content %}
+<div class="space-y-6 max-w-3xl">
+
+    <!-- Connecteur Claude -->
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+        <h2 class="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-2">Connecteur Claude</h2>
+        <p class="text-sm text-gray-600 mb-3">
+            Adresse à indiquer dans Claude (Personnaliser → Connecteurs → Ajouter un connecteur personnalisé) :
+        </p>
+        <p class="font-mono text-sm bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 break-all">{{ url_connecteur }}</p>
+
+        <h3 class="text-sm font-medium text-gray-900 mt-5 mb-2">Connexions de Claude</h3>
+        {% if connexions %}
+        <div class="space-y-2">
+            {% for c in connexions %}
+            <div class="border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+                <div class="text-sm">
+                    <p class="font-medium text-gray-900">{{ c.client.nom|default:"Application" }} — compte {{ c.utilisateur.username }}</p>
+                    <p class="text-xs text-gray-500">Autorisée le {{ c.cree_le|date:"d/m/Y H:i" }}{% if c.utilise_le %} · dernière utilisation le {{ c.utilise_le|date:"d/m/Y H:i" }}{% endif %}</p>
+                </div>
+                <form method="post">{% csrf_token %}
+                    <button type="submit" name="retirer_connexion" value="{{ c.pk }}"
+                            class="text-sm text-red-500 hover:text-red-700">Retirer l'accès</button>
+                </form>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-sm text-gray-500">Aucune connexion : Claude n'a pas encore été autorisé.</p>
+        {% endif %}
+        <p class="text-xs text-gray-400 mt-3">Sans utilisation pendant 90 jours, une connexion expire d'elle-même.</p>
+    </div>
+
+    <!-- Archives -->
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+        <h2 class="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-2">Archives du NAS</h2>
+        {% if archives_disponibles %}
+        <p class="text-sm text-green-700 mb-3">Le dossier des archives est accessible.</p>
+        {% else %}
+        <p class="text-sm text-red-600 mb-3">Le dossier des archives n'est pas accessible : il doit être ajouté dans le docker-compose (voir docs/MCP.md).</p>
+        {% endif %}
+        <p class="text-sm text-gray-600 mb-3">
+            L'application lit tout le dossier, mais n'écrit que dans le dossier choisi pour chaque bien
+            (nouveaux fichiers uniquement, jamais de modification ni de suppression).
+            Le dossier se choisit dans la fiche de l'immeuble (bouton « Modifier ») ou avec Claude.
+        </p>
+        <div class="divide-y divide-gray-100 border border-gray-200 rounded-lg">
+            {% for immeuble in immeubles %}
+            <div class="px-3 py-2 flex flex-wrap justify-between gap-2 text-sm">
+                <a href="{% url 'app_immeuble_detail' pk=immeuble.pk %}" class="text-blue-600 hover:text-blue-800">{{ immeuble.nom }}</a>
+                {% if immeuble.dossier_archives %}
+                <span class="font-mono text-gray-700 break-all">{{ immeuble.dossier_archives }}</span>
+                {% else %}
+                <span class="text-gray-400">aucun dossier : pas d'écriture</span>
+                {% endif %}
+            </div>
+            {% empty %}
+            <p class="px-3 py-2 text-sm text-gray-500">Aucun immeuble.</p>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endblock %}

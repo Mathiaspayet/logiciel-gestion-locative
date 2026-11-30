@@ -418,14 +418,16 @@ sudo docker exec gestion_locative rm /tmp/sauvegarde.tar.gz
 
 Dans DSM → **Panneau de configuration** → **Planificateur de tâches** :
 
-1. Clique **Créer** → **Tâche déclenchée** → **Script défini par l'utilisateur**
+1. Clique **Créer** → **Tâche planifiée** → **Script défini par l'utilisateur**
 2. **Planification** : tous les jours à 3h du matin
 3. **Utilisateur** : `root`
-4. **Script** :
+4. **Script** (adapte `BACKUP_DIR` : le dossier où ranger les sauvegardes) :
 
 ```bash
 #!/bin/bash
 set -e
+# Le Planificateur de tâches ne connaît pas toujours l'emplacement de docker.
+export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"
 BACKUP_DIR="/volume1/homes/admin/backups"
 mkdir -p "$BACKUP_DIR"
 docker exec gestion_locative python manage.py sauvegarder /tmp/sauvegarde.tar.gz
