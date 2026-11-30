@@ -3,6 +3,7 @@ Tests de non-regression pour les calculs financiers et la securite.
 
 Chaque test porte la reference du constat d'audit qu'il verrouille (C-01, E-03...).
 """
+import datetime
 import tarfile
 import tempfile
 from datetime import date, timedelta
@@ -1610,3 +1611,116 @@ class CheminDesArchivesTests(McpFixture):
         })
         self.immeuble.refresh_from_db()
         self.assertEqual(self.immeuble.dossier_archives, "Residence A/Factures")
+
+
+class SauvegardeAutomatiqueTests(TestCase):
+    """Sauvegarde de chaque nuit gérée par l'application (planificateur + page Réglages)."""
+
+    def setUp(self):
+        import sqlite3
+        from core import sauvegardes
+        self.dossier = Path(tempfile.mkdtemp())
+        self.cible = self.dossier / "sauvegardes"
+        self.cible.mkdir()
+        base = self.dossier / "db.sqlite3"
+        connexion = sqlite3.connect(base)
+        connexion.execute("CREATE TABLE t (x INTEGER)")
+        connexion.commit()
+        connexion.close()
+        self.reglages_django = override_settings(SAUVEGARDES_DIR=self.cible, MEDIA_ROOT=self.dossier / "media")
+        self.reglages_django.enable()
+        self.base = mock.patch.object(sauvegardes, "chemin_base", return_value=base)
+        self.base.start()
+
+    def tearDown(self):
+        self.base.stop()
+        self.reglages_django.disable()
+        shutil.rmtree(self.dossier, ignore_errors=True)
+
+    def test_creation_et_nettoyage_des_seules_sauvegardes_de_l_application(self):
+        from core import sauvegardes
+        for jour in (1, 2, 3):
+            sauvegardes.creer_sauvegarde(timezone.make_aware(datetime.datetime(2026, 11, jour, 3, 0)))
+        (self.cible / "photo.jpg").write_bytes(b"x")
+        (self.cible / "gestion_locative_notes.txt").write_text("a garder")
+        noms = [s["nom"] for s in sauvegardes.lister()]
+        self.assertEqual(noms[0], "gestion_locative_2026-11-03_0300.tar.gz")
+        with tarfile.open(self.cible / noms[0]) as archive:
+            self.assertIn("db.sqlite3", archive.getnames())
+
+        # Deux sauvegardes dans la même minute : « -2 » est la plus récente
+        sauvegardes.creer_sauvegarde(timezone.make_aware(datetime.datetime(2026, 11, 3, 3, 0)))
+        noms = [s["nom"] for s in sauvegardes.lister()]
+        self.assertEqual(noms[:2], ["gestion_locative_2026-11-03_0300-2.tar.gz",
+                                    "gestion_locative_2026-11-03_0300.tar.gz"])
+
+        self.assertEqual(sauvegardes.nettoyer(3), 1)
+        restants = sorted(p.name for p in self.cible.iterdir())
+        self.assertEqual(restants, ["gestion_locative_2026-11-02_0300.tar.gz",
+                                    "gestion_locative_2026-11-03_0300-2.tar.gz",
+                                    "gestion_locative_2026-11-03_0300.tar.gz",
+                                    "gestion_locative_notes.txt", "photo.jpg"])
+
+    def test_resultat_note_et_alerte(self):
+        from core import sauvegardes
+        from core.models import Reglages
+        reussite, message = sauvegardes.executer()
+        self.assertTrue(reussite, message)
+        reglages = Reglages.charger()
+        self.assertIsNotNone(reglages.sauvegarde_derniere_reussite)
+        self.assertIsNone(sauvegardes.alerte())
+
+        reglages.sauvegarde_derniere_reussite = timezone.now() - timedelta(days=3)
+        reglages.save()
+        self.assertIn("Dernière sauvegarde réussie", sauvegardes.alerte())
+
+        from core import mcp_outils
+        types = {a["type"] for a in mcp_outils.lister_alertes(None)["alertes"]}
+        self.assertIn("sauvegarde", types)
+
+    def test_echec_visible(self):
+        from core import sauvegardes
+        with override_settings(SAUVEGARDES_DIR=self.dossier / "inexistant"):
+            reussite, message = sauvegardes.executer()
+            self.assertFalse(reussite)
+            self.assertIn("pas accessible", message)
+            self.assertIn("pas accessible", sauvegardes.alerte())
+
+    def test_planificateur_heure_et_rattrapage(self):
+        from core import planificateur
+        from core.models import Reglages
+        reglages = Reglages.charger()  # 03:00 par défaut
+        a = lambda h, m=0: timezone.make_aware(datetime.datetime(2026, 11, 10, h, m))  # noqa: E731
+
+        self.assertTrue(planificateur.sauvegarde_due(reglages, a(2)))  # jamais faite : rattrapage
+        reglages.sauvegarde_derniere_tentative = a(2)
+        self.assertFalse(planificateur.sauvegarde_due(reglages, a(2, 30)))
+        self.assertTrue(planificateur.sauvegarde_due(reglages, a(3, 1)))
+        reglages.sauvegarde_derniere_tentative = a(3, 1)
+        self.assertFalse(planificateur.sauvegarde_due(reglages, a(23)))
+        reglages.sauvegarde_active = False
+        self.assertFalse(planificateur.sauvegarde_due(reglages, a(23) + timedelta(days=1)))
+
+        reglages.sauvegarde_active = True
+        reglages.sauvegarde_derniere_tentative = None
+        reglages.save()
+        planificateur.tour()
+        self.assertEqual(len(list(self.cible.glob("gestion_locative_*.tar.gz"))), 1)
+
+    def test_page_reglages(self):
+        from core.models import Reglages
+        User.objects.create_user("gestionnaire", password="motdepasse-solide-1")
+        self.client.login(username="gestionnaire", password="motdepasse-solide-1")
+        self.assertContains(self.client.get("/app/reglages/"), "Sauvegarder maintenant")
+
+        self.client.post("/app/reglages/", {"sauvegarder_maintenant": "1"})
+        nom = next(self.cible.glob("gestion_locative_*.tar.gz")).name
+        reponse = self.client.get(f"/app/sauvegardes/{nom}/")
+        self.assertTrue(reponse["Content-Disposition"].startswith("attachment"))
+        self.assertEqual(self.client.get("/app/sauvegardes/autre.tar.gz/").status_code, 404)
+
+        self.client.post("/app/reglages/", {"enregistrer_sauvegarde": "1", "sauvegarde_active": "on",
+                                            "sauvegarde_heure": "04:30", "sauvegarde_nombre_a_garder": "10"})
+        reglages = Reglages.charger()
+        self.assertEqual((reglages.sauvegarde_heure.hour, reglages.sauvegarde_heure.minute), (4, 30))
+        self.assertEqual(reglages.sauvegarde_nombre_a_garder, 10)

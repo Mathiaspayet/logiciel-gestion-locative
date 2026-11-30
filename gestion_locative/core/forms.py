@@ -6,7 +6,7 @@ from core.models import (
     Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
     Depense, CleRepartition, QuotePart, EstimationValeur,
     CreditImmobilier, Consommation, Regularisation, Ajustement,
-    ChargeFiscale, Amortissement, VacanceLocative,
+    ChargeFiscale, Amortissement, VacanceLocative, Reglages,
 )
 
 # Classes CSS communes
@@ -455,4 +455,17 @@ class VacanceLocativeForm(forms.ModelForm):
 @_apply_css
 class MotDePasseForm(PasswordChangeForm):
     """Changement de mot de passe (regles de settings.AUTH_PASSWORD_VALIDATORS)."""
+
+
+# ─── Réglages : sauvegardes ──────────────────────────────────────────────────
+
+@_apply_css
+class ReglagesSauvegardeForm(forms.ModelForm):
+    class Meta:
+        model = Reglages
+        fields = ['sauvegarde_active', 'sauvegarde_heure', 'sauvegarde_nombre_a_garder']
+        widgets = {
+            'sauvegarde_heure': forms.TimeInput(attrs={'type': 'time'}, format='%H:%M'),
+            'sauvegarde_active': forms.CheckboxInput(attrs={'class': 'w-4 h-4'}),
+        }
 

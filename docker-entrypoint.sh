@@ -12,6 +12,11 @@ if [ -n "$DJANGO_SUPERUSER_USERNAME" ] && [ -n "$DJANGO_SUPERUSER_PASSWORD" ]; t
     python manage.py createsuperuser --noinput 2>/dev/null || true
 fi
 
+# Planificateur (sauvegarde de chaque nuit) : un seul processus, en
+# arriere-plan, a cote du site. Voir core/planificateur.py.
+echo "Lancement du planificateur..."
+python manage.py planificateur &
+
 echo "Lancement de Gunicorn..."
 exec gunicorn gestion_locative.wsgi:application \
     --bind 0.0.0.0:8000 \

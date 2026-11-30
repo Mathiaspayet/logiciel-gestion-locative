@@ -101,12 +101,16 @@ Sans SSH :
    export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"
    COMPOSE=docker-compose.synology.yml                 # <- nom du fichier compose
    ARCHIVES="/volume1/CHEMIN/DE/VOS/ARCHIVES"          # <- même chemin que dans le fichier
+   SAUVEGARDES=""                                      # <- chemin des sauvegardes (vide si pas encore ajouté)
    J=/volume1/docker/gestion-locative/journal-compose.txt
    cd /volume1/docker/gestion-locative || exit 1
    {
      date
      if [ ! -d "$ARCHIVES" ]; then
        echo "ARRET : dossier des archives introuvable, rien n'a ete change."; exit 1
+     fi
+     if [ -n "$SAUVEGARDES" ] && [ ! -d "$SAUVEGARDES" ]; then
+       echo "ARRET : dossier des sauvegardes introuvable, rien n'a ete change."; exit 1
      fi
      if ! docker compose -p gestion-locative -f "$COMPOSE" config -q; then
        echo "ARRET : erreur dans $COMPOSE, rien n'a ete change."; exit 1

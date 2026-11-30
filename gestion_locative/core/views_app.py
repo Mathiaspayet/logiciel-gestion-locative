@@ -1458,18 +1458,52 @@ def archives_fichier_view(request):
 
 @login_required
 def reglages_view(request):
-    """Réglages : connexions de Claude, archives du NAS."""
-    from core import archives, oauth
-    from core.models import JetonOAuth
+    """Réglages : connexions de Claude, archives du NAS, sauvegardes."""
+    from core import archives, oauth, sauvegardes
+    from core.forms import ReglagesSauvegardeForm
+    from core.models import JetonOAuth, Reglages
 
-    if request.method == 'POST' and request.POST.get('retirer_connexion'):
-        JetonOAuth.objects.filter(pk=request.POST['retirer_connexion']).delete()
-        messages.success(request, "Connexion de Claude retirée : il devra être autorisé à nouveau.")
-        return redirect('app_reglages')
+    reglages = Reglages.charger()
+    form_sauvegarde = ReglagesSauvegardeForm(instance=reglages)
+
+    if request.method == 'POST':
+        if request.POST.get('retirer_connexion'):
+            JetonOAuth.objects.filter(pk=request.POST['retirer_connexion']).delete()
+            messages.success(request, "Connexion de Claude retirée : il devra être autorisé à nouveau.")
+            return redirect('app_reglages')
+        if 'sauvegarder_maintenant' in request.POST:
+            reussite, message = sauvegardes.executer(reglages)
+            (messages.success if reussite else messages.error)(request, message)
+            return redirect('app_reglages')
+        if 'enregistrer_sauvegarde' in request.POST:
+            form_sauvegarde = ReglagesSauvegardeForm(request.POST, instance=reglages)
+            if form_sauvegarde.is_valid():
+                form_sauvegarde.save()
+                messages.success(request, "Réglages de sauvegarde enregistrés.")
+                return redirect('app_reglages')
 
     return render(request, 'app/reglages.html', {
         'url_connecteur': oauth.url_mcp(request),
         'connexions': JetonOAuth.objects.select_related('client', 'utilisateur'),
         'archives_disponibles': archives.disponibles(),
         'immeubles': Immeuble.objects.order_by('nom'),
+        'reglages': reglages,
+        'form_sauvegarde': form_sauvegarde,
+        'sauvegardes_disponibles': sauvegardes.disponible(),
+        'sauvegardes': sauvegardes.lister()[:60],
+        'alerte_sauvegarde': sauvegardes.alerte(reglages),
     })
+
+
+@login_required
+def sauvegarde_fichier_view(request, nom):
+    """Télécharger une sauvegarde (elle contient toute la base : connexion exigée)."""
+    from django.http import FileResponse
+    from core import sauvegardes
+
+    try:
+        chemin = sauvegardes.fichier(nom)
+    except sauvegardes.ErreurSauvegarde:
+        raise Http404("Sauvegarde introuvable")
+    return FileResponse(open(chemin, 'rb'), as_attachment=True, filename=chemin.name,
+                        content_type='application/gzip')

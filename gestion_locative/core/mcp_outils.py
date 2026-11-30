@@ -363,7 +363,7 @@ def lire_finances(utilisateur, immeuble_id, annee=None):
     "lister_alertes", "Ce qui demande une action",
     "Liste les points à traiter : jours sans tarification, révisions de loyer possibles (tarification "
     "en vigueur depuis plus d'un an avec un indice), locataires sans e-mail, régularisations non "
-    "payées, biens sans dossier d'archives.",
+    "payées, biens sans dossier d'archives, sauvegardes qui ne se font plus.",
     lecture_seule=True,
 )
 def lister_alertes(utilisateur):
@@ -401,6 +401,10 @@ def lister_alertes(utilisateur):
             "message": (f"Régularisation du {regul.date_debut.strftime('%d/%m/%Y')} au "
                         f"{regul.date_fin.strftime('%d/%m/%Y')} non marquée payée (solde {regul.solde} €)."),
         })
+    from . import sauvegardes
+    probleme_sauvegarde = sauvegardes.alerte()
+    if probleme_sauvegarde:
+        alertes.append({"type": "sauvegarde", "message": probleme_sauvegarde})
     for immeuble in Immeuble.objects.filter(dossier_archives=''):
         alertes.append({"immeuble_id": immeuble.pk, "immeuble": immeuble.nom, "type": "archives",
                         "message": "Aucun dossier d'archives choisi : rien ne peut y être enregistré."})

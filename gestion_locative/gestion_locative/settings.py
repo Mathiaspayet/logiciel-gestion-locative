@@ -165,6 +165,10 @@ MEDIA_ROOT = Path(os.environ.get('DJANGO_MEDIA_ROOT', DOSSIER_DONNEES / 'media')
 # uniquement dans le dossier choisi pour chaque immeuble. Voir docs/MCP.md.
 ARCHIVES_DIR = Path(os.environ.get('DJANGO_ARCHIVES_DIR', '/archives'))
 
+# Dossier des sauvegardes automatiques, monte par le docker-compose et reserve
+# a l'application (voir core/sauvegardes.py et GUIDE_INSTALLATION_NAS.md).
+SAUVEGARDES_DIR = Path(os.environ.get('DJANGO_SAUVEGARDES_DIR', '/sauvegardes'))
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/6.0/ref/settings/#default-auto-field
 

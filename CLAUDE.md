@@ -41,3 +41,10 @@ charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
   écriture seulement dans `Immeuble.dossier_archives`, nouveaux fichiers
   uniquement, jamais d'écrasement ni de suppression).
 - Nouvel outil MCP : dans `core/mcp_outils.py`, avec ses tests (`McpOutilsTests`).
+- Tâches à heure fixe : dans le **planificateur de l'application**
+  (`core/planificateur.py`, processus lancé par `docker-entrypoint.sh`), réglées
+  depuis la page Réglages (modèle `Reglages`), plutôt que dans le Planificateur
+  de tâches du NAS.
+- Sauvegardes (`core/sauvegardes.py`) : dossier `/sauvegardes` réservé à
+  l'application, qui n'y supprime que ses propres fichiers
+  `gestion_locative_*.tar.gz`.

@@ -1,8 +1,9 @@
-from datetime import date
+from datetime import date, time
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 
@@ -955,4 +956,34 @@ class JetonOAuth(models.Model):
 
     def __str__(self):
         return f"{self.client} → {self.utilisateur}"
+
+
+# =============================================================================
+# Réglages de l'application (page Réglages) : une seule ligne en base.
+# Préférés au fichier .env : modifiables depuis l'application, sans redémarrage.
+# =============================================================================
+
+class Reglages(models.Model):
+    sauvegarde_active = models.BooleanField(default=True, verbose_name="Sauvegarde automatique")
+    sauvegarde_heure = models.TimeField(default=time(3, 0), verbose_name="Heure de la sauvegarde")
+    sauvegarde_nombre_a_garder = models.PositiveSmallIntegerField(
+        default=30, validators=[MinValueValidator(1), MaxValueValidator(365)],
+        verbose_name="Nombre de sauvegardes gardées",
+    )
+    sauvegarde_derniere_tentative = models.DateTimeField(null=True, blank=True)
+    sauvegarde_derniere_reussite = models.DateTimeField(null=True, blank=True)
+    sauvegarde_dernier_message = models.TextField(blank=True)
+
+    class Meta:
+        verbose_name = "Réglages"
+        verbose_name_plural = "Réglages"
+
+    def __str__(self):
+        return "Réglages de l'application"
+
+    @classmethod
+    def charger(cls):
+        """La ligne unique des réglages (créée avec les valeurs par défaut si besoin)."""
+        reglages, _ = cls.objects.get_or_create(pk=1)
+        return reglages
 
