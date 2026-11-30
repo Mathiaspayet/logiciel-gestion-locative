@@ -5,21 +5,20 @@ Version optimisée utilisant PDFGenerator et templates Django.
 import logging
 import re
 from datetime import datetime, date, timedelta
-from decimal import Decimal
-from io import BytesIO
+from decimal import Decimal, InvalidOperation
 
 from django.http import HttpResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.db import transaction
-from django.db.models import Q
-from django.middleware.csrf import get_token
 from django.contrib.admin.views.decorators import staff_member_required
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from django.utils import timezone
 
-from .models import Immeuble, Bail, Local
+from .models import Immeuble, Bail
 from .pdf_generator import PDFGenerator
 from .calculators import BailCalculator
-from .exceptions import TarificationNotFoundError
+from .exceptions import TarificationNotFoundError, InvalidPeriodError
 from .patrimoine_calculators import PatrimoineCalculator, RentabiliteCalculator
 
 # Configuration logging
@@ -37,6 +36,35 @@ def _nom_fichier_sur(valeur, defaut="document"):
     """Ne garde que des caracteres surs pour un nom de fichier telecharge."""
     nettoye = re.sub(r'[^A-Za-z0-9._-]', '_', str(valeur))[:60]
     return nettoye or defaut
+
+
+def annee_demandee(request, defaut):
+    """Annee lue dans ?annee=, ou la valeur par defaut si elle est absente ou illisible.
+
+    Une adresse modifiee a la main (?annee=abc) ne doit pas provoquer une erreur 500.
+    """
+    try:
+        annee = int(request.GET.get('annee', defaut))
+    except (TypeError, ValueError):
+        return defaut
+    return annee if 1900 <= annee <= 2200 else defaut
+
+
+def _lire_date(valeur):
+    """Date 'AAAA-MM-JJ' saisie dans un formulaire, ou None si absente/invalide."""
+    try:
+        return datetime.strptime(valeur or '', '%Y-%m-%d').date()
+    except ValueError:
+        return None
+
+
+def _lire_decimal(valeur):
+    """Nombre saisi (virgule ou point), ou None si absent/invalide."""
+    try:
+        nombre = Decimal(str(valeur).strip().replace(',', '.'))
+    except (InvalidOperation, AttributeError):
+        return None
+    return nombre if nombre.is_finite() else None
 
 
 # Traduction des mois en français
@@ -64,7 +92,7 @@ def generer_periodes_disponibles(bail, nb_periodes=None):
         list: Liste de dict {label, value}
     """
     periodes = []
-    today = date.today()
+    today = timezone.localdate()
 
     # Déterminer la date de début : date du bail ou première tarification
     date_debut_bail = bail.date_debut
@@ -80,8 +108,10 @@ def generer_periodes_disponibles(bail, nb_periodes=None):
     # Commencer au 1er du mois de début du bail
     current = date(date_debut_bail.year, date_debut_bail.month, 1)
 
-    # Date limite : mois actuel
+    # Date limite : mois actuel, sans depasser la sortie du locataire
     date_limite = date(today.year, today.month, 1)
+    if bail.date_fin:
+        date_limite = min(date_limite, bail.date_fin)
 
     if bail.frequence_paiement == 'TRIMESTRIEL':
         # Trimestres : générer depuis le début du bail jusqu'à aujourd'hui
@@ -180,10 +210,12 @@ def generer_quittance_pdf(request, pk):
         logger.info(f"Quittance générée: {filename} ({len(pdf_content)} bytes)")
         return response
 
-    except TarificationNotFoundError as e:
+    except (TarificationNotFoundError, InvalidPeriodError) as e:
         logger.error(f"Erreur génération quittance bail {pk}: {str(e)}")
         return HttpResponse(str(e), status=400)
-    except Exception as e:
+    except ValueError:
+        return HttpResponse("Erreur: période invalide.", status=400)
+    except Exception:
         logger.exception(f"Erreur inattendue génération quittance bail {pk}")
         return HttpResponse("Une erreur interne est survenue. Consultez les logs pour plus de détails.", status=500)
 
@@ -238,10 +270,12 @@ def generer_avis_echeance_pdf(request, pk):
         logger.info(f"Avis d'échéance généré: {filename}")
         return response
 
-    except TarificationNotFoundError as e:
+    except (TarificationNotFoundError, InvalidPeriodError) as e:
         logger.error(f"Erreur génération avis bail {pk}: {str(e)}")
         return HttpResponse(str(e), status=400)
-    except Exception as e:
+    except ValueError:
+        return HttpResponse("Erreur: période invalide.", status=400)
+    except Exception:
         logger.exception(f"Erreur génération avis bail {pk}")
         return HttpResponse("Une erreur interne est survenue. Consultez les logs pour plus de détails.", status=500)
 
@@ -263,7 +297,7 @@ def generer_regularisation_pdf(request, pk):
     # GET : Afficher formulaire
     if request.method != 'POST':
         # Par défaut : Année précédente
-        annee_prec = datetime.now().year - 1
+        annee_prec = timezone.localdate().year - 1
         default_start = f"{annee_prec}-01-01"
         default_end = f"{annee_prec}-12-31"
 
@@ -307,7 +341,9 @@ def generer_regularisation_pdf(request, pk):
     except TarificationNotFoundError as e:
         logger.error(f"Erreur génération régularisation bail {pk}: {str(e)}")
         return HttpResponse(str(e), status=400)
-    except Exception as e:
+    except ValueError:
+        return HttpResponse("Erreur: dates invalides.", status=400)
+    except Exception:
         logger.exception(f"Erreur inattendue génération régularisation bail {pk}")
         return HttpResponse("Une erreur interne est survenue. Consultez les logs pour plus de détails.", status=500)
 
@@ -328,7 +364,7 @@ def generer_solde_tout_compte_pdf(request, pk):
 
     # GET : Afficher formulaire
     if request.method != 'POST':
-        default_date = bail.date_fin.strftime('%Y-%m-%d') if bail.date_fin else date.today().strftime('%Y-%m-%d')
+        default_date = (bail.date_fin or timezone.localdate()).strftime('%Y-%m-%d')
         locataire = bail.occupants.filter(role='LOCATAIRE').first()
 
         context = {
@@ -372,7 +408,9 @@ def generer_solde_tout_compte_pdf(request, pk):
     except TarificationNotFoundError as e:
         logger.error(f"Erreur génération solde bail {pk}: {str(e)}")
         return HttpResponse(str(e), status=400)
-    except Exception as e:
+    except ValueError:
+        return HttpResponse("Erreur: date de sortie invalide.", status=400)
+    except Exception:
         logger.exception(f"Erreur génération solde bail {pk}")
         return HttpResponse("Une erreur interne est survenue. Consultez les logs pour plus de détails.", status=500)
 
@@ -473,59 +511,51 @@ def generer_revision_loyer_pdf(request, pk):
             'indice_actuel': indice_actuel,
             'trimestre_actuel': trimestre_actuel,
             'indices_dispos': indices_dispos,
-            'date_today': date.today().strftime('%Y-%m-%d'),
+            'date_today': timezone.localdate().strftime('%Y-%m-%d'),
         }
 
         return render(request, 'pdf_forms/revision_loyer_form.html', context)
 
     # POST : Calculs
+    choix = request.POST.get('choix_indice')
+    if choix and choix != "MANUEL":
+        val_str, _, nouveau_trimestre = choix.partition('|')
+        nouvel_indice = _lire_decimal(val_str)
+    else:
+        if not request.POST.get('nouvel_indice_manuel'):
+            return HttpResponse("Erreur: Nouvel indice non renseigné.", status=400)
+        nouvel_indice = _lire_decimal(request.POST.get('nouvel_indice_manuel'))
+        nouveau_trimestre = request.POST.get('nouveau_trimestre_manuel', '')
+    if nouvel_indice is None or nouvel_indice <= 0:
+        return HttpResponse("Erreur: Valeur d'indice invalide.", status=400)
+
+    date_app = _lire_date(request.POST.get('date_application'))
+    if not date_app:
+        return HttpResponse("Erreur: Date d'application manquante ou invalide.", status=400)
+    update_bail = request.POST.get('update_bail') == 'on'
+
+    # Le calcul part du loyer en vigueur la veille de la date d'application.
     try:
-        choix = request.POST.get('choix_indice')
+        revision = BailCalculator.calculer_revision_irl(bail, nouvel_indice, date_application=date_app)
+    except ValueError as e:
+        return HttpResponse(f"Erreur : {e}", status=400)
+    tarif_reference = revision['tarif_reference']
 
-        try:
-            if choix and choix != "MANUEL":
-                val_str, trim_str = choix.split('|')
-                nouvel_indice = float(val_str)
-                nouveau_trimestre = trim_str
-            else:
-                raw_indice = request.POST.get('nouvel_indice_manuel', '')
-                if not raw_indice:
-                    return HttpResponse("Erreur: Nouvel indice non renseigné.", status=400)
-                nouvel_indice = float(raw_indice.replace(',', '.'))
-                nouveau_trimestre = request.POST.get('nouveau_trimestre_manuel')
-        except (ValueError, TypeError):
-            return HttpResponse("Erreur: Valeur d'indice invalide.", status=400)
-
-        date_app_str = request.POST.get('date_application')
-        if not date_app_str:
-            return HttpResponse("Erreur: Date d'application manquante.", status=400)
-        date_app = datetime.strptime(date_app_str, '%Y-%m-%d').date()
-        update_bail = request.POST.get('update_bail') == 'on'
-
-        # Récupérer ancien indice
-        tarif_actuel = bail.tarification_actuelle
-        ancien_indice = float(tarif_actuel.indice_reference) if tarif_actuel and tarif_actuel.indice_reference else None
-
-        if not ancien_indice or ancien_indice <= 0:
-            return HttpResponse("Erreur : L'indice de référence initial du bail n'est pas renseigné.", status=400)
-
-        # Calcul nouveau loyer
-        ancien_loyer = float(bail.loyer_hc)
-        nouveau_loyer = ancien_loyer * (nouvel_indice / ancien_indice)
-
-        # Si update_bail : rediriger vers assistant
+    try:
+        # Si update_bail : rediriger vers l'assistant de creation de tarification.
+        # La session ne stocke que du texte : les montants y sont mis en str.
         if update_bail:
             request.session['nouvelle_tarification'] = {
                 'bail_id': bail.id,
                 'date_application': date_app.strftime('%Y-%m-%d'),
-                'nouveau_loyer_hc': round(nouveau_loyer, 2),
-                'charges': float(bail.charges),
-                'taxes': float(bail.taxes),
-                'nouvel_indice': nouvel_indice,
+                'nouveau_loyer_hc': str(revision['nouveau_loyer']),
+                'charges': str(tarif_reference.charges),
+                'taxes': str(tarif_reference.taxes),
+                'nouvel_indice': str(revision['nouvel_indice']),
                 'nouveau_trimestre': nouveau_trimestre,
-                'ancien_loyer': ancien_loyer,
-                'ancien_indice': ancien_indice,
-                'reason': f"Révision {tarif_actuel.trimestre_reference or 'loyer'} -> {nouveau_trimestre}"
+                'ancien_loyer': str(revision['ancien_loyer']),
+                'ancien_indice': str(revision['ancien_indice']),
+                'reason': f"Révision {tarif_reference.trimestre_reference or 'loyer'} -> {nouveau_trimestre}"
             }
 
             return redirect('creer_tarification_from_revision', pk=bail.pk)
@@ -533,10 +563,10 @@ def generer_revision_loyer_pdf(request, pk):
         # Sinon : générer juste le PDF
         generator = PDFGenerator(bail)
         pdf_content = generator.generer_revision_loyer(
-            nouvel_indice, nouveau_trimestre, date_app, ancien_indice
+            nouvel_indice, nouveau_trimestre, date_app, revision['ancien_indice']
         )
 
-        filename = f"Revision_Loyer_{bail.local.numero_porte}.pdf"
+        filename = f"Revision_Loyer_{_nom_fichier_sur(bail.local.numero_porte)}.pdf"
 
         response = HttpResponse(pdf_content, content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
@@ -544,7 +574,7 @@ def generer_revision_loyer_pdf(request, pk):
         logger.info(f"Révision loyer générée: {filename}")
         return response
 
-    except Exception as e:
+    except Exception:
         logger.exception(f"Erreur génération révision bail {pk}")
         return HttpResponse("Une erreur interne est survenue. Consultez les logs pour plus de détails.", status=500)
 
@@ -567,77 +597,106 @@ def creer_tarification_from_revision(request, pk):
     if not data or data.get('bail_id') != bail.id:
         return HttpResponse("Erreur: Aucune révision en cours pour ce bail.", status=400)
 
+    date_application = _lire_date(data.get('date_application'))
+    context = {
+        'bail': bail,
+        'data': data,
+        'date_fin_auto': (
+            (date_application - timedelta(days=1)).strftime('%Y-%m-%d') if date_application else ""
+        ),
+    }
+
     if request.method != 'POST':
-        # Afficher formulaire pré-rempli
-        tarif_actuel = bail.tarification_actuelle
-        date_fin_auto = ""
-        if tarif_actuel:
-            from datetime import timedelta
-            date_fin_suggested = datetime.strptime(data['date_application'], '%Y-%m-%d').date() - timedelta(days=1)
-            date_fin_auto = date_fin_suggested.strftime('%Y-%m-%d')
-
-        context = {
-            'bail': bail,
-            'data': data,
-            'date_fin_auto': date_fin_auto,
-        }
-
         return render(request, 'pdf_forms/tarification_revision_form.html', context)
 
-    # POST: Créer la tarification (transaction atomique pour éviter les incohérences)
-    try:
-        with transaction.atomic():
-            # 1. Fermer l'ancienne tarification
-            tarif_actuel = bail.tarification_actuelle
-            if tarif_actuel:
-                date_fin_ancienne = datetime.strptime(request.POST.get('date_fin_ancienne'), '%Y-%m-%d').date()
-                tarif_actuel.date_fin = date_fin_ancienne
-                tarif_actuel.save()
-                logger.info(f"Tarification {tarif_actuel.pk} fermée au {date_fin_ancienne}")
+    def refuser(message):
+        """Reaffiche le formulaire avec le message, sans rien enregistrer."""
+        context['erreur'] = message
+        return render(request, 'pdf_forms/tarification_revision_form.html', context, status=400)
 
-            # 2. Créer nouvelle tarification
-            nouvelle_tarif = BailTarification.objects.create(
-                bail=bail,
-                date_debut=datetime.strptime(request.POST.get('date_debut'), '%Y-%m-%d').date(),
-                date_fin=None,
-                loyer_hc=request.POST.get('loyer_hc'),
-                charges=request.POST.get('charges'),
-                taxes=request.POST.get('taxes'),
-                indice_reference=request.POST.get('indice_reference'),
-                trimestre_reference=request.POST.get('trimestre_reference'),
-                reason=request.POST.get('reason'),
-                notes=f"Révision IRL/ILC. Ancien: {data['ancien_loyer']:.2f}€, Nouvel indice: {data['nouvel_indice']}"
-            )
-
-            logger.info(f"Nouvelle tarification {nouvelle_tarif.pk} créée pour bail {bail.pk}")
-
-        # Le bail garde en memoire ses anciennes tarifications : on l'actualise
-        # avant de generer le courrier.
-        bail.vider_cache_tarifications()
-
-        # 3. Générer le courrier PDF
-        generator = PDFGenerator(bail)
-        pdf_content = generator.generer_revision_loyer(
-            float(request.POST.get('indice_reference')),
-            request.POST.get('trimestre_reference'),
-            datetime.strptime(request.POST.get('date_debut'), '%Y-%m-%d').date(),
-            data['ancien_indice']
+    # 1. Lecture et controle de la saisie
+    date_fin_ancienne = _lire_date(request.POST.get('date_fin_ancienne'))
+    date_debut = _lire_date(request.POST.get('date_debut'))
+    if not date_fin_ancienne or not date_debut:
+        return refuser("Les deux dates sont obligatoires (format JJ/MM/AAAA).")
+    if date_fin_ancienne >= date_debut:
+        return refuser(
+            "L'ancienne tarification doit se terminer avant le début de la nouvelle "
+            "(normalement la veille)."
         )
 
-        filename = f"Revision_Loyer_{bail.local.numero_porte}.pdf"
+    montants = {}
+    for champ, libelle in (('loyer_hc', 'Loyer HC'), ('charges', 'Charges'),
+                           ('taxes', 'Taxes'), ('indice_reference', 'Indice de référence')):
+        valeur = _lire_decimal(request.POST.get(champ))
+        if valeur is None or valeur < 0:
+            return refuser(f"Le champ « {libelle} » est vide ou invalide.")
+        montants[champ] = valeur
+    if montants['indice_reference'] <= 0:
+        return refuser("L'indice de référence doit être strictement positif.")
+    trimestre = request.POST.get('trimestre_reference', '').strip()
 
-        response = HttpResponse(pdf_content, content_type='application/pdf')
-        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    # 2. Enregistrement (atomique : tout ou rien)
+    try:
+        with transaction.atomic():
+            # La tarification a fermer est celle qui n'a pas encore de date de fin.
+            tarif_ouvert = bail.tarifications.filter(date_fin__isnull=True).first()
+            if tarif_ouvert:
+                tarif_ouvert.date_fin = date_fin_ancienne
+                tarif_ouvert.save()
+                logger.info(f"Tarification {tarif_ouvert.pk} fermée au {date_fin_ancienne}")
 
-        # Nettoyer la session
-        if 'nouvelle_tarification' in request.session:
-            del request.session['nouvelle_tarification']
+            nouvelle_tarif = BailTarification.objects.create(
+                bail=bail,
+                date_debut=date_debut,
+                date_fin=None,
+                loyer_hc=montants['loyer_hc'],
+                charges=montants['charges'],
+                taxes=montants['taxes'],
+                indice_reference=montants['indice_reference'],
+                trimestre_reference=trimestre,
+                reason=request.POST.get('reason', '').strip(),
+                notes=(
+                    f"Révision IRL/ILC. Ancien loyer : {data.get('ancien_loyer')} €, "
+                    f"nouvel indice : {montants['indice_reference']}"
+                ),
+            )
+            logger.info(f"Nouvelle tarification {nouvelle_tarif.pk} créée pour bail {bail.pk}")
+    except ValidationError as e:
+        # Chevauchement, date avant le debut du bail... : message lisible.
+        return refuser(" ".join(e.messages))
 
-        return response
+    # Le bail garde en memoire ses anciennes tarifications : on l'actualise
+    # avant de generer le courrier.
+    bail.vider_cache_tarifications()
 
-    except Exception as e:
-        logger.exception(f"Erreur création tarification bail {pk}")
-        return HttpResponse("Une erreur interne est survenue. Consultez les logs pour plus de détails.", status=500)
+    # 3. Générer le courrier PDF (le calcul repart du loyer d'avant la revision)
+    try:
+        generator = PDFGenerator(bail)
+        pdf_content = generator.generer_revision_loyer(
+            montants['indice_reference'], trimestre, date_debut,
+            _lire_decimal(data.get('ancien_indice')),
+        )
+    except ValueError as e:
+        return HttpResponse(
+            f"La tarification a bien été créée, mais le courrier n'a pas pu être généré : {e}",
+            status=400,
+        )
+    except Exception:
+        logger.exception(f"Erreur génération courrier révision bail {pk}")
+        return HttpResponse(
+            "La tarification a bien été créée, mais le courrier n'a pas pu être généré. "
+            "Consultez les logs pour plus de détails.",
+            status=500,
+        )
+
+    # Nettoyer la session
+    request.session.pop('nouvelle_tarification', None)
+
+    filename = f"Revision_Loyer_{_nom_fichier_sur(bail.local.numero_porte)}.pdf"
+    response = HttpResponse(pdf_content, content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    return response
 
 
 # ============================================================================
@@ -651,9 +710,6 @@ def dashboard_patrimoine(request):
     Affiche graphiques et indicateurs globaux.
     Accessible uniquement aux utilisateurs staff.
     """
-    import json
-    from dateutil.relativedelta import relativedelta
-
     # Récupérer tous les immeubles
     immeubles = Immeuble.objects.all().prefetch_related('credits', 'locaux__baux', 'estimations')
 
@@ -700,7 +756,7 @@ def dashboard_patrimoine(request):
     # Données pour les graphiques (rendues via json_script, jamais via |safe)
 
     # Projection sur 10 ans
-    today = date.today()
+    today = timezone.localdate()
     projection_labels = []
     projection_valeurs = []
     projection_crd = []
@@ -749,10 +805,7 @@ def dashboard_immeuble_detail(request, immeuble_id):
     Dashboard détaillé pour un immeuble spécifique.
     Affiche tous les indicateurs de gestion immobilière.
     """
-    import json
-    from decimal import Decimal
-    from .models import CreditImmobilier, VacanceLocative
-    from .patrimoine_calculators import FiscaliteCalculator, RatiosCalculator
+    from .patrimoine_calculators import RatiosCalculator
 
     immeuble = get_object_or_404(
         Immeuble.objects.prefetch_related(
@@ -762,7 +815,8 @@ def dashboard_immeuble_detail(request, immeuble_id):
         pk=immeuble_id
     )
 
-    annee_courante = date.today().year
+    aujourd_hui = timezone.localdate()
+    annee_courante = aujourd_hui.year
 
     # === INDICATEURS PATRIMONIAUX ===
     # Vue de presentation : les montants Decimal sont convertis une fois ici,
@@ -780,6 +834,7 @@ def dashboard_immeuble_detail(request, immeuble_id):
 
     # === INDICATEURS DE LOYERS ===
     loyers_mensuels = 0
+    loyers_hc_mensuels = 0  # base des ratios, comme dans les calculateurs
     loyers_annuels = 0
     charges_mensuelles = 0
     nb_locaux_loues = 0
@@ -787,7 +842,7 @@ def dashboard_immeuble_detail(request, immeuble_id):
 
     locaux_details = []
     for local in immeuble.locaux.all():
-        bail_actif = local.baux.filter(actif=True).first()
+        bail_actif = local.bail_en_cours(aujourd_hui)
         local_data = {
             'local': local,
             'surface_m2': float(local.surface_m2 or 0),
@@ -811,12 +866,9 @@ def dashboard_immeuble_detail(request, immeuble_id):
                 loyer_ttc = float(bail_actif.loyer_ttc)
 
                 # Ajuster pour baux trimestriels
-                if bail_actif.frequence_paiement == 'TRIMESTRIEL':
-                    loyer_mensuel = loyer_ttc / 3
-                else:
-                    loyer_mensuel = loyer_ttc
-
-                loyers_mensuels += loyer_mensuel
+                diviseur = 3 if bail_actif.frequence_paiement == 'TRIMESTRIEL' else 1
+                loyers_mensuels += loyer_ttc / diviseur
+                loyers_hc_mensuels += loyer_hc / diviseur
                 charges_mensuelles += charges / 3 if bail_actif.frequence_paiement == 'TRIMESTRIEL' else charges
 
                 local_data['loyer_hc'] = loyer_hc
@@ -825,7 +877,9 @@ def dashboard_immeuble_detail(request, immeuble_id):
                 local_data['loyer_m2'] = loyer_hc / float(local.surface_m2) if local.surface_m2 else 0
                 local_data['frequence'] = bail_actif.get_frequence_paiement_display()
 
-            locataire = bail_actif.occupants.filter(role='LOCATAIRE').first()
+            locataire = next(
+                (o for o in bail_actif.occupants.all() if o.role == 'LOCATAIRE'), None
+            )
             local_data['locataire'] = locataire.nom if locataire else "Non renseigné"
             local_data['date_debut_bail'] = bail_actif.date_debut
         else:
@@ -847,7 +901,6 @@ def dashboard_immeuble_detail(request, immeuble_id):
     interets_annuels = float(RentabiliteCalculator.get_interets_annuels(immeuble, annee_courante))
 
     # Détail des charges de l'immeuble (charges fiscales)
-    from .models import ChargeFiscale
     charges_immeuble = immeuble.charges_fiscales.filter(annee=annee_courante)
     charges_details = []
     total_charges_immeuble = 0
@@ -857,7 +910,7 @@ def dashboard_immeuble_detail(request, immeuble_id):
         charges_details.append({
             'type': charge.get_type_charge_display(),
             'montant': montant,
-            'description': charge.description if hasattr(charge, 'description') else '',
+            'description': charge.libelle,
         })
 
     # Charges locataires (provisions sur charges encaissées)
@@ -866,7 +919,10 @@ def dashboard_immeuble_detail(request, immeuble_id):
 
     # === INDICATEURS DE CRÉDITS ===
     credits = immeuble.credits.all()
-    total_mensualites = sum(float(c.mensualite or 0) for c in credits)
+    # Seuls les prets encore rembourses pesent sur l'endettement.
+    total_mensualites = sum(
+        float(c.mensualite or 0) for c in credits if c.est_en_cours(aujourd_hui)
+    )
     credits_details = []
     for credit in credits:
         credits_details.append({
@@ -885,8 +941,12 @@ def dashboard_immeuble_detail(request, immeuble_id):
     taux_vacance = RatiosCalculator.get_taux_vacance(immeuble, annee_courante)
 
     # === RATIOS CLÉS ===
-    ratio_endettement = (total_mensualites / loyers_mensuels * 100) if loyers_mensuels > 0 else 0
-    multiplicateur_loyer = valeur_actuelle / loyers_annuels if loyers_annuels > 0 else 0  # Années pour rembourser
+    # Ratios calcules sur les loyers hors charges (les charges sont reversees,
+    # elles ne remboursent pas le credit).
+    ratio_endettement = (total_mensualites / loyers_hc_mensuels * 100) if loyers_hc_mensuels > 0 else 0
+    multiplicateur_loyer = (
+        valeur_actuelle / (loyers_hc_mensuels * 12) if loyers_hc_mensuels > 0 else 0
+    )  # Nombre d'annees de loyers HC pour atteindre la valeur du bien
 
     # === ÉVOLUTION DE LA VALEUR (pour graphique) ===
     estimations = list(immeuble.estimations.order_by('date_estimation').values('date_estimation', 'valeur_estimee'))
@@ -901,7 +961,7 @@ def dashboard_immeuble_detail(request, immeuble_id):
 
     # === PROJECTION CRÉDIT (pour graphique) ===
     projection_crd = []
-    today = date.today()
+    today = aujourd_hui
     for i in range(11):
         target_date = date(today.year + i, 12, 31)
         crd = float(sum(
@@ -989,12 +1049,12 @@ def bilan_fiscal_immeuble(request, immeuble_id):
     Affiche le bilan fiscal d'un immeuble pour une année donnée.
     Calcule automatiquement les intérêts et assurances depuis les échéances de crédit.
     """
-    from .patrimoine_calculators import FiscaliteCalculator, RentabiliteCalculator
+    from .patrimoine_calculators import FiscaliteCalculator
 
     immeuble = get_object_or_404(Immeuble, pk=immeuble_id)
 
     # Année par défaut : année précédente (pour déclaration fiscale)
-    annee = int(request.GET.get('annee', date.today().year - 1))
+    annee = annee_demandee(request, timezone.localdate().year - 1)
 
     # Générer le bilan fiscal
     bilan = FiscaliteCalculator.generer_bilan_fiscal(immeuble, annee)
@@ -1046,7 +1106,7 @@ def bilan_fiscal_immeuble(request, immeuble_id):
             annees_credits.add(echeance.date_echeance.year)
     annees_disponibles = sorted(annees_credits, reverse=True)
     if not annees_disponibles:
-        annees_disponibles = [date.today().year - 1, date.today().year]
+        annees_disponibles = [timezone.localdate().year - 1, timezone.localdate().year]
 
     context = {
         'immeuble': immeuble,

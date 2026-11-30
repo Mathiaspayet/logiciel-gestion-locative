@@ -78,6 +78,17 @@ class Local(models.Model):
     def __str__(self):
         return f"{self.immeuble.nom} - Porte {self.numero_porte}"
 
+    def bail_en_cours(self, target_date=None):
+        """Bail en cours a une date (aujourd'hui par defaut), ou None si le local est vacant.
+
+        Parcourt self.baux.all() pour profiter des prefetch_related des vues.
+        """
+        if target_date is None:
+            target_date = timezone.localdate()
+        en_cours = [bail for bail in self.baux.all() if bail.est_en_cours(target_date)]
+        en_cours.sort(key=lambda bail: bail.date_debut, reverse=True)
+        return en_cours[0] if en_cours else None
+
     class Meta:
         verbose_name = "Local"
         verbose_name_plural = "Locaux"
@@ -142,6 +153,21 @@ class Bail(models.Model):
         """À appeler après avoir créé ou modifié une tarification de ce bail."""
         self._tarifs_cached = None
 
+    def est_en_cours(self, target_date=None):
+        """Définition unique d'un bail « en cours », utilisée partout dans l'application.
+
+        Il faut à la fois que la case « actif » soit cochée ET que la date soit
+        comprise entre l'entrée et la sortie : un bail terminé resté coché, ou un
+        bail signé qui n'a pas encore commencé, ne sont pas en cours.
+        """
+        if target_date is None:
+            target_date = timezone.localdate()
+        return (
+            self.actif
+            and self.date_debut <= target_date
+            and (self.date_fin is None or self.date_fin >= target_date)
+        )
+
     def get_tarification_at(self, target_date):
         """
         Récupère la tarification active à une date donnée.
@@ -156,6 +182,23 @@ class Bail(models.Model):
                 return tarif
         return None
 
+    def get_tarification_avant(self, target_date):
+        """Tarification en vigueur juste avant une date (sert de base à une révision).
+
+        C'est celle qui couvre la veille ; à défaut (trou dans l'historique), la
+        plus récente qui commence avant la date. Ne jamais prendre la tarification
+        « actuelle » : si la révision a déjà été enregistrée, ce serait le nouveau
+        loyer, et l'indexation serait appliquée deux fois.
+        """
+        from datetime import timedelta
+        tarif = self.get_tarification_at(target_date - timedelta(days=1))
+        if tarif:
+            return tarif
+        for tarif in self._tarifications_cache():  # trié du plus récent au plus ancien
+            if tarif.date_debut < target_date:
+                return tarif
+        return None
+
     def get_tarifications_for_period(self, start_date, end_date):
         """Récupère toutes les tarifications qui chevauchent une période."""
         return [
@@ -166,9 +209,8 @@ class Bail(models.Model):
 
     @property
     def tarification_actuelle(self):
-        """Tarification active aujourd'hui."""
-        from django.utils import timezone
-        return self.get_tarification_at(timezone.now().date())
+        """Tarification active aujourd'hui (date de Paris)."""
+        return self.get_tarification_at(timezone.localdate())
 
     # === BACKWARD COMPATIBILITY PROPERTIES ===
     # Ces properties permettent d'accéder aux valeurs actuelles via bail.loyer_hc, bail.charges, etc.
@@ -379,6 +421,13 @@ class QuotePart(models.Model):
     def __str__(self):
         return f"{self.local.numero_porte} : {self.valeur}"
 
+    def clean(self):
+        """Le local et la clé doivent appartenir au même immeuble."""
+        if self.cle_id and self.local_id and self.local.immeuble_id != self.cle.immeuble_id:
+            raise ValidationError({
+                'local': "Ce local n'appartient pas à l'immeuble de la clé de répartition."
+            })
+
 class Depense(models.Model):
     """Une facture payée par le propriétaire, à répartir."""
     immeuble = models.ForeignKey(Immeuble, on_delete=models.CASCADE, related_name='depenses')
@@ -394,6 +443,21 @@ class Depense(models.Model):
 
     def __str__(self):
         return f"{self.date} - {self.libelle} ({self.montant}€)"
+
+    def clean(self):
+        """Clé du même immeuble, période cohérente."""
+        erreurs = {}
+        if (
+            self.cle_repartition_id and self.immeuble_id
+            and self.cle_repartition.immeuble_id != self.immeuble_id
+        ):
+            erreurs['cle_repartition'] = (
+                "Cette clé de répartition appartient à un autre immeuble."
+            )
+        if self.date_debut and self.date_fin and self.date_fin < self.date_debut:
+            erreurs['date_fin'] = "La fin de période doit suivre son début."
+        if erreurs:
+            raise ValidationError(erreurs)
 
     class Meta:
         verbose_name = "Dépense"
@@ -422,6 +486,13 @@ class Consommation(models.Model):
         if self.date_debut and self.date_releve and self.date_debut > self.date_releve:
             raise ValidationError({
                 'date_debut': "Le début de période doit précéder la date du relevé."
+            })
+        if (
+            self.local_id and self.cle_repartition_id
+            and self.local.immeuble_id != self.cle_repartition.immeuble_id
+        ):
+            raise ValidationError({
+                'cle_repartition': "Ce compteur appartient à un autre immeuble que le local."
             })
 
     def __str__(self):
@@ -600,11 +671,20 @@ class CreditImmobilier(models.Model):
         from dateutil.relativedelta import relativedelta
         return self.date_debut + relativedelta(months=self.duree_mois)
 
+    def est_en_cours(self, target_date=None):
+        """Le prêt est-il encore remboursé à cette date (aujourd'hui par défaut) ?
+
+        Un prêt déjà soldé, ou qui n'a pas encore démarré, ne pèse pas sur le
+        cash-flow ni sur le taux d'endettement.
+        """
+        if target_date is None:
+            target_date = timezone.localdate()
+        return self.date_debut <= target_date <= self.date_fin
+
     @property
     def capital_restant_du(self):
         """Capital restant dû à la date du jour."""
-        from django.utils import timezone
-        return self.get_capital_restant_du_at(timezone.now().date())
+        return self.get_capital_restant_du_at(timezone.localdate())
 
     def get_capital_restant_du_at(self, target_date):
         """Calcule le capital restant dû à une date donnée (Decimal pour la précision)."""
@@ -771,8 +851,7 @@ class VacanceLocative(models.Model):
     @property
     def duree_jours(self):
         """Durée de la vacance en jours."""
-        from django.utils import timezone
-        fin = self.date_fin or timezone.now().date()
+        fin = self.date_fin or timezone.localdate()
         return (fin - self.date_debut).days
 
     def clean(self):

@@ -198,6 +198,13 @@
         </div>
 
         <div class="content">
+            {% if erreur %}
+            <div class="warning" style="background: #f8d7da; border-left-color: #dc3545;">
+                <strong style="color: #721c24;">Impossible d'enregistrer</strong>
+                <p style="color: #721c24;">{{ erreur }}</p>
+            </div>
+            {% endif %}
+
             {% block info_boxes %}{% endblock %}
 
             <form method="POST">

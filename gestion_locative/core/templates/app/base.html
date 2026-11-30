@@ -1,12 +1,12 @@
-{% load app_filters %}
+{% load app_filters static %}
 <!DOCTYPE html>
 <html lang="fr" class="h-full">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}Gestion Locative{% endblock %}</title>
-    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-    <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+    <script src="{% static 'core/vendor/tailwindcss-browser-4.3.5.js' %}"></script>
+    <script src="{% static 'core/vendor/htmx-2.0.4.min.js' %}"></script>
     <style type="text/tailwindcss">
         @theme {
             --color-primary: #1e40af;
@@ -89,11 +89,14 @@
                 <div class="ml-3 flex-1 min-w-0">
                     <p class="text-sm text-white truncate">{{ request.user.username }}</p>
                 </div>
-                <a href="{% url 'app_logout' %}" class="text-gray-400 hover:text-white" title="Deconnexion">
-                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
-                    </svg>
-                </a>
+                <form method="post" action="{% url 'app_logout' %}" class="m-0">
+                    {% csrf_token %}
+                    <button type="submit" class="text-gray-400 hover:text-white" title="Deconnexion">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
+                        </svg>
+                    </button>
+                </form>
             </div>
             {% if build_version %}
             <p class="mt-2 text-xs text-gray-500 truncate"><span class="font-bold text-green-400">v.{{ build_version }}</span>{% if build_date %} — {{ build_date }}{% endif %}</p>

@@ -1,9 +1,15 @@
 # ============================================================
-# GitHub Actions - Build & Push Docker Image
+# GitHub Actions - Tests, puis Build & Push Docker Image
 # ============================================================
-# Déclenché à chaque push sur main.
-# Build l'image Docker et la push sur GitHub Container Registry.
-# Watchtower sur le Synology détecte la nouvelle image et redéploie.
+# Push sur master :
+# 1. Lance la suite de tests Django.
+# 2. Seulement si elle passe : build l'image Docker et la push sur
+#    GitHub Container Registry.
+# Watchtower sur le Synology détecte la nouvelle image et redéploie :
+# sans l'étape 1, un commit cassé partirait directement en production.
+#
+# Pull request vers master : uniquement l'étape 1, pour voir le résultat
+# des tests sur la pull request AVANT de fusionner (aucune image publiée).
 # ============================================================
 
 name: Build & Deploy
@@ -11,13 +17,48 @@ name: Build & Deploy
 on:
   push:
     branches: [master]
+  pull_request:
+    branches: [master]
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python (même version que l'image Docker)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Dépendances
+        run: pip install -r requirements.txt
+
+      - name: Vérifications Django et migrations
+        working-directory: gestion_locative
+        env:
+          DJANGO_SECRET_KEY: ci-cle-de-test-non-secrete-utilisee-uniquement-pour-les-tests
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+
+      - name: Tests
+        working-directory: gestion_locative
+        env:
+          DJANGO_SECRET_KEY: ci-cle-de-test-non-secrete-utilisee-uniquement-pour-les-tests
+        run: python manage.py test core
+
   build-and-push:
+    # Pas d'image (donc pas de déploiement) si un test échoue,
+    # ni pour une pull request (seul un push sur master déploie).
+    needs: tests
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read

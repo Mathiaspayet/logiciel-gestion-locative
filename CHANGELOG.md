@@ -1,5 +1,64 @@
 # Changelog - Gestion Locative
 
+## [2026-11-30] - Corrections de la revue complète
+
+Chaque correction est verrouillée par un test (`core/tests.py`, références R-xx).
+La suite passe de 31 à 59 tests.
+
+### Calculs et documents
+- **R-01 — Courrier de révision IRL/ILC** : quand la nouvelle tarification était
+  enregistrée avant le courrier (case « mettre à jour le bail », date d'effet
+  passée ou du jour), le loyer était indexé deux fois (ex. 1 210 € au lieu de
+  1 100 €). Le calcul part désormais du loyer en vigueur la veille de la date
+  d'application (`Bail.get_tarification_avant`), en `Decimal`. Le courrier
+  rappelle l'ancien loyer.
+- **R-02 — Crédits** : modifier un crédit (interface `/app/` ou admin) recalcule
+  l'échéancier si une condition change (taux, durée, capital, date, type,
+  assurance). Les échéances déjà marquées payées sont conservées. Un crédit créé
+  dans l'admin reçoit aussi son échéancier.
+- **R-03 — Cash-flow et taux d'endettement** : seuls les prêts en cours
+  (`CreditImmobilier.est_en_cours`) sont comptés ; un prêt soldé ou pas encore
+  démarré ne pèse plus.
+- **R-04 — Quittances et avis d'échéance** : le mois (ou trimestre) d'entrée ou
+  de sortie, et une révision en cours de période, sont facturés au prorata des
+  jours (`BailCalculator.calculer_montants_periode`). Avant, la quittance du
+  premier mois échouait si le bail ne commençait pas le 1er. Une période hors du
+  bail ou un trou dans les tarifs donne un message clair. Le code commun aux
+  deux documents est fusionné.
+- **R-08 — « Bail en cours »** : une seule définition (`Bail.est_en_cours` :
+  case « actif » cochée ET date entre l'entrée et la sortie), utilisée par
+  l'onglet Locaux, les tableaux de bord et les calculs. Un local vacant garde un
+  lien vers le bail à venir ou le dernier bail.
+- Tableau de bord immeuble (admin) : ratio d'endettement calculé sur les loyers
+  hors charges, comme ailleurs ; libellé des charges affiché.
+
+### Robustesse
+- **R-09** : onglet inconnu dans l'adresse → page 404 ; `?annee=abc` → année
+  par défaut (au lieu d'erreurs 500).
+- **R-10** : l'onglet Documents affiche à nouveau les dates de la première et
+  de la dernière période.
+- **R-11** : dans les formulaires, le parent (immeuble, local, bail, clé) vient
+  de l'adresse de la page et ne peut plus être changé par un champ caché.
+  Contrôles ajoutés : clé de répartition, quote-part et relevé de compteur
+  doivent appartenir au même immeuble que la dépense / le local.
+- **R-12** : l'assistant de révision affiche les erreurs de saisie au lieu
+  d'une « erreur interne ».
+- **R-13** : les dates du jour sont celles de Paris (`timezone.localdate()`),
+  plus celles du serveur (UTC).
+- **R-17** : la déconnexion se fait par un formulaire (POST), plus par un lien.
+- Les tests utilisent un cache en mémoire (ils ne lisent plus le cache réel).
+
+### Déploiement
+- **R-05** : GitHub Actions lance les tests avant de construire l'image ; si un
+  test échoue, rien n'est publié (donc rien n'est déployé par Watchtower).
+- **R-06** : nouvelle commande `python manage.py sauvegarder <archive.tar.gz>` :
+  base (copie cohérente même pendant l'utilisation) + justificatifs uploadés.
+  Guide NAS mis à jour (sauvegarde automatique et restauration).
+- **R-07** : htmx 2.0.4, Tailwind (navigateur) 4.3.5 et Chart.js 4.4.1 sont
+  servis par l'application (`core/static/core/vendor/`) au lieu de CDN :
+  l'interface fonctionne sans internet et les versions sont figées.
+- Documentation : versions réelles (Django 5.2 LTS, Python 3.11 dans Docker).
+
 ## [2026-02-08] - Interface Custom v3.0 (Phases 0-7 completes)
 
 ### Objectif

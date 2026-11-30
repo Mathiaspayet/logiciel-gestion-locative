@@ -71,11 +71,14 @@
     {% if periodes_disponibles %}
     <div>
         <h3 class="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-3">Periodes couvertes</h3>
+        {# La liste va de la plus recente a la plus ancienne. #}
+        {% with plus_ancienne=periodes_disponibles|last plus_recente=periodes_disponibles|first %}
         <p class="text-sm text-gray-600">
             Ce bail couvre <strong>{{ periodes_disponibles|length }}</strong> periodes,
-            de <strong>{{ periodes_disponibles|last|dictsort:"value"|first }}</strong>
-            a <strong>{{ periodes_disponibles|first|dictsort:"value"|first }}</strong>.
+            de <strong>{{ plus_ancienne.label }}</strong>
+            a <strong>{{ plus_recente.label }}</strong>.
         </p>
+        {% endwith %}
     </div>
     {% endif %}
 </div>

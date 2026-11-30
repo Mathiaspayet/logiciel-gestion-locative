@@ -1,5 +1,5 @@
 {% extends "app/base.html" %}
-{% load app_filters %}
+{% load app_filters static %}
 
 {% block title %}Patrimoine - Gestion Locative{% endblock %}
 {% block page_title %}Dashboard Patrimoine{% endblock %}
@@ -120,7 +120,7 @@
     </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="{% static 'core/vendor/chart-4.4.1.umd.min.js' %}"></script>
 {{ immeubles_data_json|json_script:"immeubles-data" }}
 {{ projection_data_json|json_script:"projection-data" }}
 <script>

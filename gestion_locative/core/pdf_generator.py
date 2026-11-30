@@ -10,6 +10,8 @@ import calendar
 import logging
 from decimal import Decimal, ROUND_HALF_UP
 
+from django.utils import timezone
+
 logger = logging.getLogger(__name__)
 
 CENTIME = Decimal('0.01')
@@ -175,230 +177,134 @@ class PDFGenerator:
         Génère une quittance de loyer pour une ou plusieurs périodes.
 
         Args:
-            periodes (list): Liste de dates (date ou str 'YYYY-MM-DD')
+            periodes (list): Premiers jours des périodes (date ou str 'YYYY-MM-DD')
 
         Returns:
             bytes: Contenu du PDF généré
         """
+        return self._generer_document_periodique(periodes, avis_echeance=False)
+
+    def generer_avis_echeance(self, periodes):
+        """
+        Génère un avis d'échéance (appel de loyer) pour une ou plusieurs périodes.
+
+        Args:
+            periodes (list): Premiers jours des périodes (date ou str 'YYYY-MM-DD')
+
+        Returns:
+            bytes: Contenu du PDF généré
+        """
+        return self._generer_document_periodique(periodes, avis_echeance=True)
+
+    def _generer_document_periodique(self, periodes, avis_echeance):
+        """
+        Quittance et avis d'échéance : même calcul, seuls les textes changent.
+
+        Les montants viennent de BailCalculator.calculer_montants_periode : le mois
+        d'entrée ou de sortie, et une révision en cours de période, sont facturés
+        au prorata des jours.
+        """
         from io import BytesIO
+        from .calculators import BailCalculator
 
-        logger.info(f"Génération quittance pour {self.bail}, {len(periodes)} période(s)")
+        nom_document = "avis d'échéance" if avis_echeance else "quittance"
+        logger.info(f"Génération {nom_document} pour {self.bail}, {len(periodes)} période(s)")
 
-        # Convertir dates si nécessaire
-        sorted_dates = []
-        for p in periodes:
-            if isinstance(p, str):
-                sorted_dates.append(datetime.strptime(p, '%Y-%m-%d').date())
-            else:
-                sorted_dates.append(p)
-        sorted_dates.sort()
+        debuts_periodes = sorted(
+            datetime.strptime(p, '%Y-%m-%d').date() if isinstance(p, str) else p
+            for p in periodes
+        )
 
-        # Fréquence de paiement
-        is_trimestriel = (self.bail.frequence_paiement == 'TRIMESTRIEL')
+        # Tous les calculs avant de dessiner : une période invalide arrête tout,
+        # sans PDF à moitié produit.
+        calculs = [
+            BailCalculator.calculer_montants_periode(self.bail, debut_periode)
+            for debut_periode in debuts_periodes
+        ]
 
-        # Créer PDF en mémoire
         buffer = BytesIO()
         self.p = canvas.Canvas(buffer, pagesize=A4)
 
-        # Boucle sur les périodes
-        for current_date in sorted_dates:
-            # Récupérer tarification pour cette période
-            tarif = self._get_tarif_or_error(current_date)
-
-            # Calcul de la période
-            if is_trimestriel:
-                mois_fin_p = current_date.month + 2
-                annee_fin_p = current_date.year
-                if mois_fin_p > 12:
-                    mois_fin_p -= 12
-                    annee_fin_p += 1
-                last_day = calendar.monthrange(annee_fin_p, mois_fin_p)[1]
-                periode_fin = date(annee_fin_p, mois_fin_p, last_day)
+        for montants in calculs:
+            periode_txt = (
+                f"{self._format_date(montants['debut'])} au {self._format_date(montants['fin'])}"
+            )
+            if avis_echeance:
+                self._draw_header_standard("AVIS D'ÉCHÉANCE", f"Échéance du {periode_txt}")
             else:
-                last_day = calendar.monthrange(current_date.year, current_date.month)[1]
-                periode_fin = current_date.replace(day=last_day)
+                self._draw_header_standard("QUITTANCE DE LOYER", f"Période du {periode_txt}")
 
-            # EN-TÊTE
-            sous_titre = f"Période du {self._format_date(current_date)} au {self._format_date(periode_fin)}"
-            self._draw_header_standard("QUITTANCE DE LOYER", sous_titre)
-
-            # CADRES BAILLEUR / LOCATAIRE
             self._draw_bailleur_locataire_boxes()
 
-            # TABLEAU DÉTAIL
             y = 19*cm
             self.p.setFont("Helvetica-Bold", 12)
-            self.p.drawString(2*cm, y, "DÉTAIL DU PAIEMENT")
+            self.p.drawString(2*cm, y, "MONTANT À PAYER" if avis_echeance else "DÉTAIL DU PAIEMENT")
             y -= 1*cm
-
-            # Lignes du tableau
-            self.p.setFont("Helvetica", 10)
 
             def draw_line(label, montant, bold=False):
                 nonlocal y
-                if bold:
-                    self.p.setFont("Helvetica-Bold", 10)
-                else:
-                    self.p.setFont("Helvetica", 10)
-
+                self.p.setFont("Helvetica-Bold" if bold else "Helvetica", 10)
                 self.p.drawString(3*cm, y, label)
                 self.p.drawRightString(18*cm, y, format_euro(montant))
                 y -= 0.6*cm
 
-            # Loyer HC
-            draw_line("Loyer hors charges", tarif.loyer_hc)
-
-            # Charges
-            if tarif.charges > 0:
-                label_charges = "Provisions sur charges" if self.bail.type_charges == 'PROVISION' else "Forfait de charges"
-                draw_line(label_charges, tarif.charges)
-
-            # Taxes
-            if tarif.taxes > 0:
-                draw_line("Taxes et contributions", tarif.taxes)
-
-            # TVA si applicable
+            draw_line("Loyer hors charges", montants['loyer_hc'])
+            if montants['charges'] > 0:
+                label_charges = (
+                    "Provisions sur charges" if self.bail.type_charges == 'PROVISION'
+                    else "Forfait de charges"
+                )
+                draw_line(label_charges, montants['charges'])
+            if montants['taxes'] > 0:
+                draw_line("Taxes et contributions", montants['taxes'])
             if self.bail.soumis_tva:
-                montant_tva = (
-                    (tarif.loyer_hc + tarif.charges) * self.bail.taux_tva / 100
-                ).quantize(CENTIME, rounding=ROUND_HALF_UP)
-                draw_line(f"TVA ({self.bail.taux_tva}%)", montant_tva)
-                total = tarif.loyer_hc + tarif.charges + tarif.taxes + montant_tva
-            else:
-                total = tarif.loyer_hc + tarif.charges + tarif.taxes
+                draw_line(f"TVA ({self.bail.taux_tva}%)", montants['montant_tva'])
 
-            # Ligne de séparation
             y -= 0.3*cm
             self.p.setStrokeColor(colors.black)
             self.p.line(3*cm, y, 18*cm, y)
             y -= 0.7*cm
 
-            # TOTAL
-            draw_line("TOTAL PAYÉ", total, bold=True)
+            draw_line("TOTAL À PAYER" if avis_echeance else "TOTAL PAYÉ", montants['total'], bold=True)
 
-            # Texte de certification
+            if montants['est_prorata']:
+                y -= 0.3*cm
+                self.p.setFont("Helvetica-Oblique", 9)
+                if montants['nb_jours_dus'] < montants['nb_jours_periode']:
+                    self.p.drawString(
+                        2*cm, y,
+                        f"Montants calculés au prorata : {montants['nb_jours_dus']} jour(s) "
+                        f"sur {montants['nb_jours_periode']}."
+                    )
+                    y -= 0.5*cm
+                if len(montants['segments']) > 1:
+                    revision = montants['segments'][-1]['debut']
+                    self.p.drawString(
+                        2*cm, y,
+                        f"Nouveau loyer applicable au {self._format_date(revision)} : "
+                        f"période répartie entre les deux tarifs."
+                    )
+                    y -= 0.5*cm
+
             y -= 1*cm
-            self.p.setFont("Helvetica-Oblique", 9)
-            texte = "Je soussigné(e) certifie avoir reçu la somme indiquée ci-dessus au titre du loyer et des charges."
-            self.p.drawString(2*cm, y, texte)
-
-            y -= 0.7*cm
-            self.p.setFont("Helvetica", 9)
-            self.p.drawString(2*cm, y, f"Fait à {self.bail.local.immeuble.ville}, le {date.today().strftime('%d/%m/%Y')}")
-
-            # Nouvelle page pour période suivante
-            self.p.showPage()
-
-        # Finaliser PDF
-        self.p.save()
-        pdf_content = buffer.getvalue()
-        buffer.close()
-
-        logger.info(f"Quittance générée : {len(pdf_content)} bytes")
-        return pdf_content
-
-    def generer_avis_echeance(self, periodes):
-        """
-        Génère un avis d'échéance (identique à quittance mais titre différent).
-
-        Args:
-            periodes (list): Liste de dates
-
-        Returns:
-            bytes: Contenu du PDF généré
-        """
-        # Réutilise la même logique que quittance
-        # On pourrait créer une méthode interne commune, mais pour l'instant on duplique
-        # TODO: Refactoriser avec generer_quittance si nécessaire
-
-        logger.info(f"Génération avis d'échéance pour {self.bail}")
-
-        from io import BytesIO
-
-        # Convertir dates
-        sorted_dates = []
-        for p in periodes:
-            if isinstance(p, str):
-                sorted_dates.append(datetime.strptime(p, '%Y-%m-%d').date())
+            if avis_echeance:
+                # Terme à échoir : le loyer est dû au premier jour de la période.
+                self.p.setFont("Helvetica-Bold", 10)
+                self.p.drawString(2*cm, y, f"À payer avant le : {self._format_date(montants['debut'])}")
             else:
-                sorted_dates.append(p)
-        sorted_dates.sort()
-
-        is_trimestriel = (self.bail.frequence_paiement == 'TRIMESTRIEL')
-
-        buffer = BytesIO()
-        self.p = canvas.Canvas(buffer, pagesize=A4)
-
-        for current_date in sorted_dates:
-            tarif = self._get_tarif_or_error(current_date)
-
-            # Calcul période
-            if is_trimestriel:
-                mois_fin_p = current_date.month + 2
-                annee_fin_p = current_date.year
-                if mois_fin_p > 12:
-                    mois_fin_p -= 12
-                    annee_fin_p += 1
-                last_day = calendar.monthrange(annee_fin_p, mois_fin_p)[1]
-                periode_fin = date(annee_fin_p, mois_fin_p, last_day)
-            else:
-                last_day = calendar.monthrange(current_date.year, current_date.month)[1]
-                periode_fin = current_date.replace(day=last_day)
-
-            # EN-TÊTE (titre différent)
-            sous_titre = f"Échéance du {self._format_date(current_date)} au {self._format_date(periode_fin)}"
-            self._draw_header_standard("AVIS D'ÉCHÉANCE", sous_titre)
-
-            # CADRES
-            self._draw_bailleur_locataire_boxes()
-
-            # TABLEAU
-            y = 19*cm
-            self.p.setFont("Helvetica-Bold", 12)
-            self.p.drawString(2*cm, y, "MONTANT À PAYER")
-            y -= 1*cm
-
-            self.p.setFont("Helvetica", 10)
-
-            def draw_line(label, montant, bold=False):
-                nonlocal y
-                if bold:
-                    self.p.setFont("Helvetica-Bold", 10)
-                else:
-                    self.p.setFont("Helvetica", 10)
-                self.p.drawString(3*cm, y, label)
-                self.p.drawRightString(18*cm, y, format_euro(montant))
-                y -= 0.6*cm
-
-            draw_line("Loyer hors charges", tarif.loyer_hc)
-
-            if tarif.charges > 0:
-                label_charges = "Provisions sur charges" if self.bail.type_charges == 'PROVISION' else "Forfait de charges"
-                draw_line(label_charges, tarif.charges)
-
-            if tarif.taxes > 0:
-                draw_line("Taxes et contributions", tarif.taxes)
-
-            if self.bail.soumis_tva:
-                montant_tva = (
-                    (tarif.loyer_hc + tarif.charges) * self.bail.taux_tva / 100
-                ).quantize(CENTIME, rounding=ROUND_HALF_UP)
-                draw_line(f"TVA ({self.bail.taux_tva}%)", montant_tva)
-                total = tarif.loyer_hc + tarif.charges + tarif.taxes + montant_tva
-            else:
-                total = tarif.loyer_hc + tarif.charges + tarif.taxes
-
-            y -= 0.3*cm
-            self.p.line(3*cm, y, 18*cm, y)
-            y -= 0.7*cm
-
-            draw_line("TOTAL À PAYER", total, bold=True)
-
-            # Date limite de paiement : début de la période (échéance à terme à échoir)
-            y -= 1*cm
-            self.p.setFont("Helvetica-Bold", 10)
-            date_limite = current_date  # Paiement dû au début de la période
-            self.p.drawString(2*cm, y, f"À payer avant le : {self._format_date(date_limite)}")
+                self.p.setFont("Helvetica-Oblique", 9)
+                self.p.drawString(
+                    2*cm, y,
+                    "Je soussigné(e) certifie avoir reçu la somme indiquée ci-dessus "
+                    "au titre du loyer et des charges."
+                )
+                y -= 0.7*cm
+                self.p.setFont("Helvetica", 9)
+                self.p.drawString(
+                    2*cm, y,
+                    f"Fait à {self.bail.local.immeuble.ville}, le "
+                    f"{timezone.localdate().strftime('%d/%m/%Y')}"
+                )
 
             self.p.showPage()
 
@@ -406,7 +312,7 @@ class PDFGenerator:
         pdf_content = buffer.getvalue()
         buffer.close()
 
-        logger.info(f"Avis d'échéance généré : {len(pdf_content)} bytes")
+        logger.info(f"Document généré ({nom_document}) : {len(pdf_content)} bytes")
         return pdf_content
 
     def _check_and_new_page(self, y, min_height=2*cm):
@@ -441,7 +347,7 @@ class PDFGenerator:
             bytes: Contenu du PDF généré
         """
         from io import BytesIO
-        from django.db.models import Sum, Q
+        from django.db.models import Q
         from .models import Depense, Consommation, Ajustement, Regularisation
         from .calculators import BailCalculator
 
@@ -864,10 +770,14 @@ class PDFGenerator:
             nouvel_indice (float): Nouvel indice IRL/ILC
             nouveau_trimestre (str): Trimestre du nouvel indice (ex: "T1 2024")
             date_application (date): Date d'application de la révision
-            ancien_indice (float): Ancien indice (si None, utilise celui du bail)
+            ancien_indice (float): Ancien indice (si None, celui du tarif en vigueur
+                la veille de la date d'application)
 
         Returns:
             bytes: Contenu du PDF généré
+
+        Raises:
+            ValueError: aucune tarification avant la date d'application, ou indice manquant.
         """
         from io import BytesIO
 
@@ -877,23 +787,16 @@ class PDFGenerator:
         if isinstance(date_application, str):
             date_application = datetime.strptime(date_application, '%Y-%m-%d').date()
 
-        # Récupérer l'ancien indice
-        if ancien_indice is None:
-            tarif_actuel = self.bail.tarification_actuelle
-            if tarif_actuel and tarif_actuel.indice_reference:
-                ancien_indice = tarif_actuel.indice_reference
-            else:
-                raise ValueError("Impossible de calculer la révision : aucun indice de référence dans le bail")
-
-        # Calcul du nouveau loyer
-        ancien_loyer = self.bail.loyer_hc
-        nouveau_loyer = (
-            ancien_loyer * Decimal(str(nouvel_indice)) / Decimal(str(ancien_indice))
-        ).quantize(CENTIME, rounding=ROUND_HALF_UP)
-
-        # Récupérer l'ancien trimestre
-        tarif_actuel = self.bail.tarification_actuelle
-        ancien_trimestre = tarif_actuel.trimestre_reference if tarif_actuel else "?"
+        # Le calcul part du loyer en vigueur la veille de la date d'application,
+        # jamais du loyer « actuel » (qui peut déjà être le loyer révisé).
+        from .calculators import BailCalculator
+        revision = BailCalculator.calculer_revision_irl(
+            self.bail, nouvel_indice, ancien_indice, date_application
+        )
+        ancien_indice = revision['ancien_indice']
+        nouvel_indice = revision['nouvel_indice']
+        nouveau_loyer = revision['nouveau_loyer']
+        ancien_trimestre = revision['tarif_reference'].trimestre_reference or "?"
 
         # GÉNÉRATION PDF
         buffer = BytesIO()
@@ -923,7 +826,7 @@ class PDFGenerator:
         self.p.setFont("Helvetica", 11)
         text_y = 20*cm
 
-        self.p.drawString(2*cm, text_y, f"Fait à {self.bail.local.immeuble.ville}, le {date.today().strftime('%d/%m/%Y')}")
+        self.p.drawString(2*cm, text_y, f"Fait à {self.bail.local.immeuble.ville}, le {timezone.localdate().strftime('%d/%m/%Y')}")
         text_y -= 2*cm
 
         self.p.drawString(2*cm, text_y, "Madame, Monsieur,")
@@ -933,6 +836,8 @@ class PDFGenerator:
         self.p.drawString(2*cm, text_y, f"que votre loyer est révisé à compter du {date_application.strftime('%d/%m/%Y')}.")
         text_y -= 1.5*cm
 
+        self.p.drawString(2*cm, text_y, f"Ancien loyer hors charges : {format_euro(revision['ancien_loyer'])}")
+        text_y -= 0.5*cm
         self.p.drawString(2*cm, text_y, f"Ancien indice : {ancien_indice} ({ancien_trimestre})")
         text_y -= 0.5*cm
         self.p.drawString(2*cm, text_y, f"Nouvel indice : {nouvel_indice} ({nouveau_trimestre})")

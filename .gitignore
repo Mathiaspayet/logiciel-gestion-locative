@@ -13,8 +13,9 @@ media/
 # Static files collectés (générés par collectstatic)
 staticfiles/
 
-# Cache Django (fichiers)
+# Cache Django (fichiers) : gestion_locative/cache/ en developpement
 .cache/
+cache/
 
 # Docker & env
 .env

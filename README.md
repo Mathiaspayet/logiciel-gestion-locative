@@ -74,7 +74,7 @@ DJANGO_DEBUG=True python manage.py test core
 ## 📊 Architecture Technique
 
 ### Stack Technologique
-*   **Backend :** Django 6.0 (Python 3.x)
+*   **Backend :** Django 5.2 LTS (Python 3.11 dans l'image Docker)
 *   **Base de données :** SQLite (production) / PostgreSQL compatible
 *   **PDF :** ReportLab
 *   **Interface custom :** Django Templates + HTMX + Tailwind CSS + Chart.js (accessible sur `/app/`)
@@ -134,10 +134,10 @@ Pour installer sur un Synology ou QNAP :
 
 ## 🔐 Sécurité et Backup
 
-*   **Backup régulier recommandé :** Copiez régulièrement le fichier `db.sqlite3`
+*   **Backup régulier recommandé :** `python manage.py sauvegarder sauvegarde.tar.gz` crée une archive avec la base **et** les justificatifs uploadés, copie cohérente même pendant l'utilisation (procédure NAS automatisée : `GUIDE_INSTALLATION_NAS.md`, section 9)
 *   **Avant migrations :** **TOUJOURS** faire un backup de la base de données
 *   **Production :** Utilisez PostgreSQL pour plus de robustesse
-*   **Secrets :** Modifiez `SECRET_KEY` en production dans `settings.py`
+*   **Secrets :** Définissez `DJANGO_SECRET_KEY` dans le fichier `.env` (jamais dans `settings.py`)
 
 ## 🆘 Support et Maintenance
 

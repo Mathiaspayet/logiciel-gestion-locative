@@ -1,10 +1,9 @@
 from django.contrib import admin
 from django.shortcuts import redirect
-from django.utils.html import format_html
 from django.utils.safestring import mark_safe
-from django.db.models import Sum, Count, Q
 from django.http import HttpResponse
 from django.forms import BaseInlineFormSet, ValidationError
+from django.utils import timezone
 from datetime import date
 import zipfile
 from io import BytesIO
@@ -209,7 +208,7 @@ class RegularisationAdmin(admin.ModelAdmin):
     @admin.action(description='Marquer comme payée (date = aujourd\'hui)')
     def marquer_payee(self, request, queryset):
         from django.utils import timezone
-        updated = queryset.update(payee=True, date_paiement=timezone.now().date())
+        updated = queryset.update(payee=True, date_paiement=timezone.localdate())
         self.message_user(request, f'{updated} régularisation(s) marquée(s) comme payée(s).')
 
     actions = ['marquer_payee']
@@ -359,7 +358,7 @@ class BailAdmin(admin.ModelAdmin):
                 for bail in queryset:
                     try:
                         # Période actuelle (mois en cours)
-                        today = date.today()
+                        today = timezone.localdate()
                         periode = date(today.year, today.month, 1)
 
                         # Générer quittance avec PDFGenerator
@@ -385,7 +384,7 @@ class BailAdmin(admin.ModelAdmin):
             # Préparer la réponse
             zip_buffer.seek(0)
             response = HttpResponse(zip_buffer.getvalue(), content_type='application/zip')
-            response['Content-Disposition'] = f'attachment; filename="Quittances_{date.today().strftime("%Y%m%d")}.zip"'
+            response['Content-Disposition'] = f'attachment; filename="Quittances_{timezone.localdate().strftime("%Y%m%d")}.zip"'
 
             self.message_user(request, f'✓ ZIP généré avec {queryset.count()} quittance(s).', level='success')
 
@@ -630,6 +629,20 @@ class CreditImmobilierAdmin(admin.ModelAdmin):
     inlines = [EcheanceInline]
     actions = ['generer_echeancier']
 
+    def save_related(self, request, form, formsets, change):
+        """Garde l'échéancier en phase avec les conditions du prêt.
+
+        Fait ici (après l'enregistrement des échéances de l'inline) et non dans
+        save_model : les cases « payée » cochées dans le même envoi sont ainsi
+        enregistrées d'abord, puis conservées par le recalcul.
+        """
+        super().save_related(request, form, formsets, change)
+        credit = form.instance
+        conditions_changees = set(form.changed_data) & set(CreditGenerator.CHAMPS_ECHEANCIER)
+        if not change or conditions_changees or not credit.echeances.exists():
+            nb = CreditGenerator(credit).creer_echeances_en_base()
+            self.message_user(request, f"Échéancier recalculé ({nb} échéances).", level='success')
+
     def get_mensualite(self, obj):
         return f"{obj.mensualite:.2f} €"
     get_mensualite.short_description = "Mensualité"
@@ -679,7 +692,7 @@ class EcheanceCreditAdmin(admin.ModelAdmin):
     @admin.action(description='✓ Marquer comme payée')
     def marquer_payee(self, request, queryset):
         from django.utils import timezone
-        updated = queryset.update(payee=True, date_paiement=timezone.now().date())
+        updated = queryset.update(payee=True, date_paiement=timezone.localdate())
         self.message_user(request, f'{updated} échéance(s) marquée(s) comme payée(s).')
 
 
