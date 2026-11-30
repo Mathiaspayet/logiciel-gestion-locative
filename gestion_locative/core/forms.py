@@ -1,8 +1,12 @@
+from pathlib import Path
+
 from django import forms
+from django.contrib.auth.forms import PasswordChangeForm
 from core.models import (
-    Immeuble, Local, Bail, BailTarification, Occupant,
+    Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
     Depense, CleRepartition, QuotePart, EstimationValeur,
     CreditImmobilier, Consommation, Regularisation, Ajustement,
+    ChargeFiscale, Amortissement, VacanceLocative,
 )
 
 # Classes CSS communes
@@ -318,3 +322,101 @@ class AjustementForm(forms.ModelForm):
             'date': forms.DateInput(attrs={'type': 'date'}),
             'montant': forms.NumberInput(attrs={'step': '0.01'}),
         }
+
+
+# ─── Proprietaire ────────────────────────────────────────────────────────────
+
+@_apply_css
+class ProprietaireForm(forms.ModelForm):
+    class Meta:
+        model = Proprietaire
+        fields = ['nom', 'type_proprietaire', 'adresse', 'code_postal', 'ville']
+        widgets = {
+            'adresse': forms.Textarea(attrs={'rows': 2}),
+        }
+
+
+# ─── ChargeFiscale ───────────────────────────────────────────────────────────
+
+# Justificatifs acceptes : documents et photos. Refuser le reste (HTML, scripts...)
+# evite qu'un fichier depose puisse s'executer dans le navigateur a l'ouverture.
+EXTENSIONS_JUSTIFICATIF = ('.pdf', '.jpg', '.jpeg', '.png')
+TAILLE_MAX_JUSTIFICATIF = 10 * 1024 * 1024  # 10 Mo
+
+
+@_apply_css
+class ChargeFiscaleForm(forms.ModelForm):
+    class Meta:
+        model = ChargeFiscale
+        fields = ['immeuble', 'annee', 'type_charge', 'montant', 'libelle', 'justificatif']
+        widgets = {
+            'montant': forms.NumberInput(attrs={'step': '0.01'}),
+            'justificatif': forms.ClearableFileInput(
+                attrs={'accept': ','.join(EXTENSIONS_JUSTIFICATIF)}
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['libelle'].required = False
+        self.fields['justificatif'].required = False
+        self.fields['justificatif'].help_text = "PDF, JPG ou PNG, 10 Mo maximum."
+
+    def clean_justificatif(self):
+        fichier = self.cleaned_data.get('justificatif')
+        # Nouveau fichier envoye : on verifie son type et sa taille.
+        if fichier and hasattr(fichier, 'content_type'):
+            if Path(fichier.name).suffix.lower() not in EXTENSIONS_JUSTIFICATIF:
+                raise forms.ValidationError("Format refuse : PDF, JPG ou PNG uniquement.")
+            if fichier.size > TAILLE_MAX_JUSTIFICATIF:
+                raise forms.ValidationError("Fichier trop lourd (10 Mo maximum).")
+        return fichier
+
+
+# ─── Amortissement ───────────────────────────────────────────────────────────
+
+@_apply_css
+class AmortissementForm(forms.ModelForm):
+    duree_amortissement = forms.IntegerField(
+        min_value=1, label="Durée d'amortissement (années)",
+    )
+
+    class Meta:
+        model = Amortissement
+        fields = ['immeuble', 'type_bien', 'libelle', 'valeur_origine',
+                  'date_mise_service', 'duree_amortissement']
+        widgets = {
+            'valeur_origine': forms.NumberInput(attrs={'step': '0.01'}),
+            'date_mise_service': forms.DateInput(attrs={'type': 'date'}),
+        }
+
+
+# ─── VacanceLocative ─────────────────────────────────────────────────────────
+
+@_apply_css
+class VacanceLocativeForm(forms.ModelForm):
+    class Meta:
+        model = VacanceLocative
+        fields = ['local', 'date_debut', 'date_fin', 'motif', 'notes']
+        widgets = {
+            'date_debut': forms.DateInput(attrs={'type': 'date'}),
+            'date_fin': forms.DateInput(attrs={'type': 'date'}),
+            'notes': forms.Textarea(attrs={'rows': 2}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        immeuble = kwargs.pop('immeuble', None)
+        super().__init__(*args, **kwargs)
+        self.fields['date_fin'].required = False
+        self.fields['date_fin'].help_text = "Laisser vide si le local est encore vacant."
+        self.fields['notes'].required = False
+        if immeuble:
+            self.fields['local'].queryset = Local.objects.filter(immeuble=immeuble)
+
+
+# ─── Mot de passe ────────────────────────────────────────────────────────────
+
+@_apply_css
+class MotDePasseForm(PasswordChangeForm):
+    """Changement de mot de passe (regles de settings.AUTH_PASSWORD_VALIDATORS)."""
+

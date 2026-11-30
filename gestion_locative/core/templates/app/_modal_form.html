@@ -12,7 +12,8 @@
     <form method="post" action="{{ form_action }}"
           hx-post="{{ form_action }}"
           hx-target="#modal-content"
-          hx-swap="innerHTML">
+          hx-swap="innerHTML"
+          {% if form.is_multipart %}enctype="multipart/form-data" hx-encoding="multipart/form-data"{% endif %}>
         {% csrf_token %}
 
         {% if form.errors %}

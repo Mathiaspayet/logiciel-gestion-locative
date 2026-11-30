@@ -21,7 +21,7 @@ from django.utils import timezone
 from core.models import (
     Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
     CleRepartition, QuotePart, Depense, Consommation, Regularisation,
-    CreditImmobilier, ChargeFiscale, VacanceLocative, EstimationValeur, Ajustement,
+    CreditImmobilier, ChargeFiscale, VacanceLocative, EstimationValeur, Amortissement,
 )
 from core.calculators import BailCalculator
 from core.exceptions import InvalidPeriodError, TarificationNotFoundError
@@ -505,6 +505,13 @@ class ToutesLesPagesTests(TestCase):
             f'/api/quittance/{b}/',
             f'/api/avis_echeance/{b}/', f'/api/regularisation/{b}/',
             f'/api/solde_tout_compte/{b}/',
+        ]
+        urls += [
+            '/app/proprietaires/', '/app/proprietaires/creer/', '/app/compte/mot-de-passe/',
+            f'/app/credits/{cr}/', f'/app/baux/{b}/supprimer/',
+            f'/app/immeubles/{i}/charges-fiscales/creer/', f'/app/immeubles/{i}/amortissements/creer/',
+            f'/app/immeubles/{i}/vacances/creer/',
+            f'/app/tarifications/{self.bail.tarifications.first().pk}/modifier/',
         ]
         urls += [f'/app/immeubles/{i}/tab/{t}/'
                  for t in ('general', 'locaux', 'finances', 'estimations', 'consommations')]
@@ -1002,3 +1009,239 @@ class IndicateursImmeubleTests(BaseFixture):
         html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/tab/general/').content.decode()
         self.assertIn("Ratio d'endettement", html)
         self.assertIn("Prix d'achat (hors frais)", html)
+
+
+# =============================================================================
+# Etape 2 : ecrans repris de l'ancienne interface d'administration
+# =============================================================================
+
+class ProprietairesTests(ConnecteFixture):
+
+    def test_liste_creation_suppression(self):
+        self.assertContains(self.client.get('/app/proprietaires/'), 'Dupont')
+        self.client.post('/app/proprietaires/creer/', {
+            'nom': 'SCI Nouvelle', 'type_proprietaire': 'SOCIETE',
+            'adresse': '2 rue B', 'code_postal': '69002', 'ville': 'Lyon',
+        })
+        self.assertTrue(Proprietaire.objects.filter(nom='SCI Nouvelle').exists())
+
+        self.client.post(f'/app/proprietaires/{self.proprietaire.pk}/supprimer/')
+        self.immeuble.refresh_from_db()
+        self.assertIsNone(self.immeuble.proprietaire)  # l'immeuble est conserve
+
+
+class ChargesFiscalesTests(ConnecteFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.media = tempfile.mkdtemp()
+        self.reglages = override_settings(MEDIA_ROOT=self.media)
+        self.reglages.enable()
+
+    def tearDown(self):
+        self.reglages.disable()
+        import shutil
+        shutil.rmtree(self.media, ignore_errors=True)
+        super().tearDown()
+
+    def _envoyer(self, nom_fichier, contenu=b'%PDF-1.4 test'):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        return self.client.post(f'/app/immeubles/{self.immeuble.pk}/charges-fiscales/creer/', {
+            'annee': '2024', 'type_charge': 'TAXE_FONCIERE', 'montant': '850',
+            'libelle': 'Taxe fonciere 2024',
+            'justificatif': SimpleUploadedFile(nom_fichier, contenu),
+        })
+
+    def test_creation_avec_justificatif(self):
+        reponse = self._envoyer('taxe.pdf')
+        self.assertEqual(reponse.status_code, 204)
+        charge = ChargeFiscale.objects.get()
+        self.assertEqual(charge.immeuble, self.immeuble)
+        self.assertTrue(Path(charge.justificatif.path).exists())
+
+        bilan = FiscaliteCalculator.generer_bilan_fiscal(self.immeuble, 2024)
+        self.assertEqual(bilan['charges']['total_charges_deductibles'], Decimal("850"))
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/fiscal/?annee=2024').content.decode()
+        self.assertIn('justificatif', html)
+
+        chemin = Path(charge.justificatif.path)
+        self.client.post(f'/app/charges-fiscales/{charge.pk}/supprimer/')
+        self.assertFalse(ChargeFiscale.objects.exists())
+        self.assertFalse(chemin.exists())  # le fichier est efface du disque
+
+    def test_format_refuse(self):
+        reponse = self._envoyer('page.html', b'<script>alert(1)</script>')
+        self.assertEqual(reponse.status_code, 200)  # formulaire reaffiche
+        self.assertContains(reponse, 'Format refuse')
+        self.assertFalse(ChargeFiscale.objects.exists())
+
+
+class AmortissementsEtVacancesTests(ConnecteFixture):
+
+    def test_amortissement(self):
+        donnees = {
+            'type_bien': 'MOBILIER', 'libelle': 'Cuisine', 'valeur_origine': '7000',
+            'date_mise_service': '2024-01-01', 'duree_amortissement': '0',
+        }
+        url = f'/app/immeubles/{self.immeuble.pk}/amortissements/creer/'
+        self.client.post(url, donnees)
+        self.assertFalse(Amortissement.objects.exists())  # duree nulle refusee
+
+        donnees['duree_amortissement'] = '7'
+        self.client.post(url, donnees)
+        amort = Amortissement.objects.get()
+        self.assertEqual(amort.dotation_annuelle, Decimal("1000.00"))
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/tab/finances/').content.decode()
+        self.assertIn('Cuisine', html)
+
+    def test_vacance(self):
+        url = f'/app/immeubles/{self.immeuble.pk}/vacances/creer/'
+        self.client.post(url, {'local': self.local.pk, 'date_debut': '2024-01-01',
+                               'date_fin': '2024-03-31', 'motif': 'TRAVAUX'})
+        self.assertEqual(VacanceLocative.objects.count(), 1)
+
+        # Chevauchement refuse par le modele
+        self.client.post(url, {'local': self.local.pk, 'date_debut': '2024-03-01',
+                               'motif': 'RECHERCHE'})
+        self.assertEqual(VacanceLocative.objects.count(), 1)
+
+        # Local d'un autre immeuble : hors de la liste proposee
+        autre = Immeuble.objects.create(nom="Autre", adresse="b", ville="L", code_postal="1")
+        local_autre = Local.objects.create(immeuble=autre, numero_porte="X", surface_m2=Decimal("9"))
+        self.client.post(url, {'local': local_autre.pk, 'date_debut': '2025-01-01', 'motif': 'AUTRE'})
+        self.assertFalse(VacanceLocative.objects.filter(local=local_autre).exists())
+
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/tab/locaux/').content.decode()
+        self.assertIn('Periodes de vacance', html)
+        self.assertIn('Travaux', html)
+
+
+class TarificationsEtBailTests(ConnecteFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.bail = Bail.objects.create(local=self.local, date_debut=date(2024, 1, 1))
+        self.t1 = BailTarification.objects.create(
+            bail=self.bail, date_debut=date(2024, 1, 1), date_fin=date(2024, 6, 30),
+            loyer_hc=Decimal("500"),
+        )
+        self.t2 = BailTarification.objects.create(
+            bail=self.bail, date_debut=date(2024, 7, 1), loyer_hc=Decimal("520"),
+        )
+
+    def _modifier(self, tarif, **modifs):
+        donnees = {
+            'date_debut': tarif.date_debut.isoformat(),
+            'date_fin': tarif.date_fin.isoformat() if tarif.date_fin else '',
+            'loyer_hc': str(tarif.loyer_hc), 'charges': '0', 'taxes': '0',
+            'indice_reference': '', 'trimestre_reference': '', 'reason': '', 'notes': '',
+        }
+        donnees.update(modifs)
+        return self.client.post(f'/app/tarifications/{tarif.pk}/modifier/', donnees)
+
+    def test_corriger_une_tarification(self):
+        self._modifier(self.t2, loyer_hc='525')
+        self.t2.refresh_from_db()
+        self.assertEqual(self.t2.loyer_hc, Decimal("525"))
+
+    def test_chevauchement_refuse(self):
+        self._modifier(self.t2, date_debut='2024-06-01')
+        self.t2.refresh_from_db()
+        self.assertEqual(self.t2.date_debut, date(2024, 7, 1))
+
+    def test_alerte_apres_suppression(self):
+        self.client.post(f'/app/tarifications/{self.t1.pk}/supprimer/')
+        self.assertEqual(self.bail.tarifications.count(), 1)
+        alertes = BailCalculator.alertes_tarifications(Bail.objects.get(pk=self.bail.pk))
+        self.assertTrue(any('01/01/2024' in a for a in alertes))
+        html = self.client.get(f'/app/baux/{self.bail.pk}/tab/info/').content.decode()
+        self.assertIn('Tarifications a completer', html)
+
+    def test_supprimer_le_bail(self):
+        reponse = self.client.post(f'/app/baux/{self.bail.pk}/supprimer/')
+        self.assertEqual(reponse['HX-Redirect'], f'/app/immeubles/{self.immeuble.pk}/?tab=locaux')
+        self.assertFalse(Bail.objects.exists())
+        self.assertFalse(BailTarification.objects.exists())
+
+    def test_modifier_une_estimation(self):
+        est = EstimationValeur.objects.create(
+            immeuble=self.immeuble, date_estimation=date(2024, 1, 1), valeur_estimee=Decimal("1"),
+        )
+        self.client.post(f'/app/estimations/{est.pk}/modifier/', {
+            'date_estimation': '2024-01-01', 'valeur_estimee': '250000', 'source': 'AGENT', 'notes': '',
+        })
+        est.refresh_from_db()
+        self.assertEqual(est.valeur_estimee, Decimal("250000"))
+
+
+class EcheancierTests(ConnecteFixture):
+
+    def test_suivi_des_paiements(self):
+        credit = CreditImmobilier.objects.create(
+            immeuble=self.immeuble, nom_banque="B", capital_emprunte=Decimal("12000"),
+            taux_interet=Decimal("1"), duree_mois=24,
+            date_debut=self.aujourd_hui - timedelta(days=200),
+        )
+        CreditGenerator(credit).creer_echeances_en_base()
+        self.assertContains(self.client.get(f'/app/credits/{credit.pk}/'), 'Echeancier')
+
+        self.client.post(f'/app/credits/{credit.pk}/echeances/payer-passees/')
+        passees = credit.echeances.filter(date_echeance__lte=self.aujourd_hui)
+        self.assertTrue(passees.exists())
+        self.assertFalse(passees.filter(payee=False).exists())
+        self.assertFalse(credit.echeances.filter(date_echeance__gt=self.aujourd_hui, payee=True).exists())
+
+        premiere = credit.echeances.get(numero_echeance=1)
+        self.client.post(f'/app/echeances/{premiere.pk}/basculer/')
+        premiere.refresh_from_db()
+        self.assertFalse(premiere.payee)
+        self.assertIsNone(premiere.date_paiement)
+        # Une action qui modifie des donnees n'est pas accessible par un simple lien
+        self.assertEqual(self.client.get(f'/app/echeances/{premiere.pk}/basculer/').status_code, 405)
+
+
+class QuittancesZipTests(ConnecteFixture):
+
+    def _bail(self, porte, debut, frequence='MENSUEL', tarif=True):
+        local = Local.objects.create(immeuble=self.immeuble, numero_porte=porte, surface_m2=Decimal("30"))
+        bail = Bail.objects.create(local=local, date_debut=debut, frequence_paiement=frequence)
+        if tarif:
+            BailTarification.objects.create(bail=bail, date_debut=debut, loyer_hc=Decimal("600"))
+        Occupant.objects.create(bail=bail, nom=f"Loc{porte}", prenom="X", role='LOCATAIRE')
+        return bail
+
+    def test_zip_du_mois(self):
+        import zipfile
+        from io import BytesIO
+        self._bail('A', date(2024, 1, 1))
+        self._bail('B', date(2024, 3, 15))                       # entree en cours de mois
+        self._bail('C', date(2024, 2, 1), frequence='TRIMESTRIEL')  # trimestre fev-avr : pas en mars
+        self._bail('D', date(2024, 1, 1), tarif=False)           # tarif manquant
+
+        reponse = self.client.post(f'/app/immeubles/{self.immeuble.pk}/quittances-zip/', {'mois': '2024-03'})
+
+        self.assertEqual(reponse['Content-Type'], 'application/zip')
+        noms = zipfile.ZipFile(BytesIO(reponse.content)).namelist()
+        self.assertIn('Quittance_LOCA_A_2024-03.pdf', noms)
+        self.assertIn('Quittance_LOCB_B_2024-03.pdf', noms)
+        self.assertFalse(any('LOCC' in n for n in noms))
+        self.assertIn('ERREURS.txt', noms)
+
+    def test_mois_sans_bail(self):
+        reponse = self.client.post(f'/app/immeubles/{self.immeuble.pk}/quittances-zip/', {'mois': '2024-03'})
+        self.assertEqual(reponse.status_code, 302)
+
+
+class MotDePasseTests(ConnecteFixture):
+
+    def test_changement(self):
+        self.assertEqual(self.client.get('/app/compte/mot-de-passe/').status_code, 200)
+        reponse = self.client.post('/app/compte/mot-de-passe/', {
+            'old_password': 'motdepasse-solide-1',
+            'new_password1': 'Nouveau-mot-de-passe-2026', 'new_password2': 'Nouveau-mot-de-passe-2026',
+        })
+        self.assertRedirects(reponse, '/app/')
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password('Nouveau-mot-de-passe-2026'))
+        # La session reste ouverte apres le changement
+        self.assertEqual(self.client.get('/app/').status_code, 200)

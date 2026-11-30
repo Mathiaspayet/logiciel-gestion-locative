@@ -192,6 +192,9 @@
 </head>
 <body>
     <div class="container">
+        {% if bail %}
+        <p style="margin-bottom: 12px;"><a href="/app/baux/{{ bail.pk }}/?tab=documents" style="color: #417690; text-decoration: none; font-size: 14px;">&larr; Retour au bail</a></p>
+        {% endif %}
         <div class="header">
             <h1>{% block header_title %}Génération de Document{% endblock %}</h1>
             <p>{% block header_subtitle %}Bail {{ bail }}{% endblock %}</p>

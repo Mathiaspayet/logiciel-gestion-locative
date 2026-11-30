@@ -6,6 +6,9 @@ from decimal import Decimal, InvalidOperation
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.views import PasswordChangeView
+from django.urls import reverse_lazy
+from django.views.decorators.http import require_POST
 from django.core.exceptions import ValidationError
 from django.core.cache import cache
 from django.db import transaction
@@ -17,16 +20,20 @@ from django import forms as django_forms
 from django.http import HttpResponse, Http404
 
 from core.models import (
-    Immeuble, Local, Bail, Occupant,
-    Regularisation, EstimationValeur, CreditImmobilier,
+    Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
+    Regularisation, EstimationValeur, CreditImmobilier, EcheanceCredit,
     CleRepartition, QuotePart, Depense, Consommation, Ajustement,
+    ChargeFiscale, Amortissement, VacanceLocative,
 )
 from core.forms import (
     DepenseQuickForm, ImmeubleForm, LocalForm, BailForm,
     BailTarificationForm, OccupantForm, EstimationValeurForm,
     CreditImmobilierForm, DepenseForm, CleRepartitionForm,
     QuotePartForm, ConsommationForm, RegularisationForm, AjustementForm,
+    ProprietaireForm, ChargeFiscaleForm, AmortissementForm, VacanceLocativeForm,
+    MotDePasseForm,
 )
+from core.calculators import BailCalculator
 from core.patrimoine_calculators import (
     PatrimoineCalculator, RentabiliteCalculator, RatiosCalculator,
     FiscaliteCalculator, CreditGenerator,
@@ -321,8 +328,21 @@ def immeuble_tab_view(request, pk, tab):
                 'autre_bail_libelle': autre_bail_libelle,
             })
         context['locaux_data'] = locaux_data
+        context['vacances'] = VacanceLocative.objects.filter(
+            local__immeuble=immeuble,
+        ).select_related('local').order_by('-date_debut')
+        context['mois_courant'] = aujourd_hui.strftime('%Y-%m')
     elif tab == 'finances':
         context['credits'] = immeuble.credits.all()
+        context['charges_fiscales'] = immeuble.charges_fiscales.order_by('-annee', 'type_charge')
+        context['amortissements'] = [
+            {
+                'objet': amort,
+                'dotation': amort.dotation_annuelle,
+                'vnc': amort.get_valeur_nette_comptable(aujourd_hui),
+            }
+            for amort in immeuble.amortissements.order_by('date_mise_service')
+        ]
         context['charges_annuelles'] = RentabiliteCalculator.get_charges_annuelles(immeuble, annee)
         context['interets_annuels'] = RentabiliteCalculator.get_interets_annuels(immeuble, annee)
         context['depenses'] = immeuble.depenses.order_by('-date')[:20]
@@ -384,6 +404,7 @@ def bail_tab_view(request, pk, tab):
     if tab == 'info':
         context['tarif'] = bail.tarification_actuelle
         context['tarifications'] = bail.tarifications.all()
+        context['alertes_tarifs'] = BailCalculator.alertes_tarifications(bail)
         context['locataire'] = bail.occupants.filter(role='LOCATAIRE').first()
     elif tab == 'occupants':
         context['locataires'] = bail.occupants.filter(role='LOCATAIRE')
@@ -439,8 +460,10 @@ def _formulaire_modal(request, form_class, titre, action_url, *, instance=None,
     initial = dict(initial or {})
     if parent and instance is None:
         initial[parent[0]] = parent[1]
+    est_post = request.method == 'POST'
     form = form_class(
-        request.POST if request.method == 'POST' else None,
+        request.POST if est_post else None,
+        request.FILES if est_post else None,
         instance=instance, initial=initial, **(form_kwargs or {}),
     )
     if parent:
@@ -452,14 +475,26 @@ def _formulaire_modal(request, form_class, titre, action_url, *, instance=None,
     return _modal_form_response(request, form, titre, action_url)
 
 
-def _suppression_modal(request, objet, action_url, redirection=None):
-    """Confirmation puis suppression d'un objet (modale HTMX)."""
+def _suppression_modal(request, objet, action_url, redirection=None, avertissement=None,
+                       avant_suppression=None):
+    """Confirmation puis suppression d'un objet (modale HTMX).
+
+    Args:
+        avertissement: texte affiche dans la confirmation (ex : ce qui sera
+            supprime en cascade avec l'objet).
+        avant_suppression: fonction appelee juste avant la suppression
+            (ex : effacer le fichier justificatif du disque).
+    """
     if request.method == 'POST':
-        objet.delete()
+        with transaction.atomic():
+            if avant_suppression:
+                avant_suppression(objet)
+            objet.delete()
         return _modal_success(redirect_url=redirection)
     return render(request, 'app/_modal_confirm_delete.html', {
         'object': objet,
         'delete_action': action_url,
+        'avertissement': avertissement,
     })
 
 
@@ -488,7 +523,13 @@ def immeuble_edit_view(request, pk):
 def immeuble_delete_view(request, pk):
     """Supprimer un immeuble (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=pk)
-    return _suppression_modal(request, immeuble, f'/app/immeubles/{pk}/supprimer/', redirection='/app/')
+    return _suppression_modal(
+        request, immeuble, f'/app/immeubles/{pk}/supprimer/', redirection='/app/',
+        avertissement=(
+            "Tout ce qui est rattaché à cet immeuble sera supprimé aussi : locaux, baux, "
+            "tarifications, occupants, régularisations, crédits, dépenses, charges fiscales."
+        ),
+    )
 
 
 # ─── CRUD Local ──────────────────────────────────────────────────────────────
@@ -543,6 +584,20 @@ def bail_edit_view(request, pk):
     )
 
 
+@login_required
+def bail_delete_view(request, pk):
+    """Supprimer un bail (modal HTMX), puis revenir a l'immeuble."""
+    bail = get_object_or_404(Bail.objects.select_related('local'), pk=pk)
+    return _suppression_modal(
+        request, bail, f'/app/baux/{pk}/supprimer/',
+        redirection=f'/app/immeubles/{bail.local.immeuble_id}/?tab=locaux',
+        avertissement=(
+            "Les tarifications, occupants, régularisations et ajustements de ce bail "
+            "seront supprimés aussi."
+        ),
+    )
+
+
 # ─── CRUD BailTarification ──────────────────────────────────────────────────
 
 @login_required
@@ -553,6 +608,32 @@ def tarification_create_view(request, bail_pk):
         request, BailTarificationForm, 'Nouvelle tarification',
         f'/app/baux/{bail_pk}/tarifications/creer/',
         parent=('bail', bail), initial={'date_debut': timezone.localdate()},
+    )
+
+
+@login_required
+def tarification_edit_view(request, pk):
+    """Corriger une tarification (modal HTMX).
+
+    Le modele refuse un chevauchement avec une autre tarification du bail.
+    """
+    tarif = get_object_or_404(BailTarification.objects.select_related('bail'), pk=pk)
+    return _formulaire_modal(
+        request, BailTarificationForm, 'Modifier la tarification',
+        f'/app/tarifications/{pk}/modifier/', instance=tarif, parent=('bail', tarif.bail),
+    )
+
+
+@login_required
+def tarification_delete_view(request, pk):
+    """Supprimer une tarification (modal HTMX)."""
+    tarif = get_object_or_404(BailTarification.objects.select_related('bail'), pk=pk)
+    return _suppression_modal(
+        request, tarif, f'/app/tarifications/{pk}/supprimer/',
+        avertissement=(
+            "Les quittances et régularisations de cette période ne pourront plus être "
+            "calculées tant qu'une autre tarification ne la couvre pas."
+        ),
     )
 
 
@@ -595,6 +676,17 @@ def estimation_create_view(request, immeuble_pk):
         request, EstimationValeurForm, f'Nouvelle estimation - {immeuble.nom}',
         f'/app/immeubles/{immeuble_pk}/estimations/creer/',
         parent=('immeuble', immeuble), initial={'date_estimation': timezone.localdate()},
+    )
+
+
+@login_required
+def estimation_edit_view(request, pk):
+    """Modifier une estimation (modal HTMX)."""
+    estimation = get_object_or_404(EstimationValeur.objects.select_related('immeuble'), pk=pk)
+    return _formulaire_modal(
+        request, EstimationValeurForm, "Modifier l'estimation",
+        f'/app/estimations/{pk}/modifier/', instance=estimation,
+        parent=('immeuble', estimation.immeuble),
     )
 
 
@@ -1033,6 +1125,7 @@ def bilan_fiscal_view(request, pk):
         charges_par_type[type_display].append({
             'libelle': charge.libelle or type_display,
             'montant': float(charge.montant),
+            'justificatif': charge.justificatif.url if charge.justificatif else None,
         })
 
     # Annees disponibles
@@ -1056,3 +1149,247 @@ def bilan_fiscal_view(request, pk):
     }
 
     return render(request, 'app/patrimoine/bilan_fiscal.html', context)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Ecrans repris de l'ancienne interface d'administration
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# ─── Proprietaires ─────────────────────────────────────────────────────────
+
+@login_required
+def proprietaires_view(request):
+    """Liste des proprietaires / bailleurs (nom imprime sur les documents)."""
+    proprietaires = Proprietaire.objects.prefetch_related('immeubles').order_by('nom')
+    return render(request, 'app/proprietaires/liste.html', {'proprietaires': proprietaires})
+
+
+@login_required
+def proprietaire_create_view(request):
+    """Creer un proprietaire (modal HTMX)."""
+    return _formulaire_modal(
+        request, ProprietaireForm, 'Nouveau proprietaire', '/app/proprietaires/creer/',
+    )
+
+
+@login_required
+def proprietaire_edit_view(request, pk):
+    """Modifier un proprietaire (modal HTMX)."""
+    proprietaire = get_object_or_404(Proprietaire, pk=pk)
+    return _formulaire_modal(
+        request, ProprietaireForm, f'Modifier {proprietaire.nom}',
+        f'/app/proprietaires/{pk}/modifier/', instance=proprietaire,
+    )
+
+
+@login_required
+def proprietaire_delete_view(request, pk):
+    """Supprimer un proprietaire (modal HTMX). Ses immeubles sont conserves."""
+    proprietaire = get_object_or_404(Proprietaire, pk=pk)
+    return _suppression_modal(
+        request, proprietaire, f'/app/proprietaires/{pk}/supprimer/',
+        avertissement=(
+            "Ses immeubles sont conservés mais n'auront plus de propriétaire : les "
+            "documents afficheront alors l'adresse de l'immeuble comme bailleur."
+        ),
+    )
+
+
+# ─── Charges fiscales ──────────────────────────────────────────────────────
+
+def _effacer_justificatif(charge):
+    """Supprime du disque le fichier justificatif d'une charge."""
+    if charge.justificatif:
+        charge.justificatif.delete(save=False)
+
+
+@login_required
+def charge_fiscale_create_view(request, immeuble_pk):
+    """Creer une charge fiscale deductible, avec justificatif (modal HTMX)."""
+    immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
+    return _formulaire_modal(
+        request, ChargeFiscaleForm, f'Nouvelle charge fiscale - {immeuble.nom}',
+        f'/app/immeubles/{immeuble_pk}/charges-fiscales/creer/',
+        parent=('immeuble', immeuble), initial={'annee': timezone.localdate().year},
+    )
+
+
+@login_required
+def charge_fiscale_edit_view(request, pk):
+    """Modifier une charge fiscale (modal HTMX)."""
+    charge = get_object_or_404(ChargeFiscale.objects.select_related('immeuble'), pk=pk)
+    return _formulaire_modal(
+        request, ChargeFiscaleForm, 'Modifier la charge fiscale',
+        f'/app/charges-fiscales/{pk}/modifier/', instance=charge,
+        parent=('immeuble', charge.immeuble),
+    )
+
+
+@login_required
+def charge_fiscale_delete_view(request, pk):
+    """Supprimer une charge fiscale et son justificatif (modal HTMX)."""
+    charge = get_object_or_404(ChargeFiscale, pk=pk)
+    return _suppression_modal(
+        request, charge, f'/app/charges-fiscales/{pk}/supprimer/',
+        avant_suppression=_effacer_justificatif,
+    )
+
+
+# ─── Amortissements (LMNP) ─────────────────────────────────────────────────
+
+@login_required
+def amortissement_create_view(request, immeuble_pk):
+    """Creer un amortissement (modal HTMX)."""
+    immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
+    return _formulaire_modal(
+        request, AmortissementForm, f'Nouvel amortissement - {immeuble.nom}',
+        f'/app/immeubles/{immeuble_pk}/amortissements/creer/', parent=('immeuble', immeuble),
+    )
+
+
+@login_required
+def amortissement_edit_view(request, pk):
+    """Modifier un amortissement (modal HTMX)."""
+    amort = get_object_or_404(Amortissement.objects.select_related('immeuble'), pk=pk)
+    return _formulaire_modal(
+        request, AmortissementForm, "Modifier l'amortissement",
+        f'/app/amortissements/{pk}/modifier/', instance=amort,
+        parent=('immeuble', amort.immeuble),
+    )
+
+
+@login_required
+def amortissement_delete_view(request, pk):
+    """Supprimer un amortissement (modal HTMX)."""
+    amort = get_object_or_404(Amortissement, pk=pk)
+    return _suppression_modal(request, amort, f'/app/amortissements/{pk}/supprimer/')
+
+
+# ─── Vacances locatives ────────────────────────────────────────────────────
+
+@login_required
+def vacance_create_view(request, immeuble_pk):
+    """Declarer une periode de vacance d'un local (modal HTMX)."""
+    immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
+    return _formulaire_modal(
+        request, VacanceLocativeForm, f'Nouvelle vacance - {immeuble.nom}',
+        f'/app/immeubles/{immeuble_pk}/vacances/creer/',
+        initial={'date_debut': timezone.localdate()}, form_kwargs={'immeuble': immeuble},
+    )
+
+
+@login_required
+def vacance_edit_view(request, pk):
+    """Modifier une periode de vacance (modal HTMX)."""
+    vacance = get_object_or_404(VacanceLocative.objects.select_related('local'), pk=pk)
+    return _formulaire_modal(
+        request, VacanceLocativeForm, 'Modifier la vacance', f'/app/vacances/{pk}/modifier/',
+        instance=vacance, form_kwargs={'immeuble': vacance.local.immeuble},
+    )
+
+
+@login_required
+def vacance_delete_view(request, pk):
+    """Supprimer une periode de vacance (modal HTMX)."""
+    vacance = get_object_or_404(VacanceLocative, pk=pk)
+    return _suppression_modal(request, vacance, f'/app/vacances/{pk}/supprimer/')
+
+
+# ─── Echeancier d'un credit ────────────────────────────────────────────────
+
+@login_required
+def credit_detail_view(request, pk):
+    """Echeancier complet d'un credit, avec suivi des echeances payees."""
+    credit = get_object_or_404(CreditImmobilier.objects.select_related('immeuble'), pk=pk)
+    echeances = list(credit.echeances.order_by('numero_echeance'))
+    aujourd_hui = timezone.localdate()
+    return render(request, 'app/credits/detail.html', {
+        'credit': credit,
+        'immeuble': credit.immeuble,
+        'echeances': echeances,
+        'aujourd_hui': aujourd_hui,
+        'nb_payees': sum(1 for e in echeances if e.payee),
+        'nb_passees_non_payees': sum(
+            1 for e in echeances if not e.payee and e.date_echeance <= aujourd_hui
+        ),
+    })
+
+
+@login_required
+@require_POST
+def echeance_basculer_view(request, pk):
+    """Coche / decoche « payee » sur une echeance."""
+    echeance = get_object_or_404(EcheanceCredit, pk=pk)
+    echeance.payee = not echeance.payee
+    echeance.date_paiement = echeance.date_echeance if echeance.payee else None
+    echeance.save(update_fields=['payee', 'date_paiement'])
+    url = resolve_url('app_credit_detail', pk=echeance.credit_id)
+    return redirect(f"{url}#echeance-{echeance.pk}")
+
+
+@login_required
+@require_POST
+def credit_payer_echeances_passees_view(request, pk):
+    """Marque payees toutes les echeances dont la date est passee."""
+    credit = get_object_or_404(CreditImmobilier, pk=pk)
+    a_marquer = list(credit.echeances.filter(
+        payee=False, date_echeance__lte=timezone.localdate(),
+    ))
+    for echeance in a_marquer:
+        echeance.payee = True
+        echeance.date_paiement = echeance.date_echeance
+    EcheanceCredit.objects.bulk_update(a_marquer, ['payee', 'date_paiement'])
+    messages.success(request, f"{len(a_marquer)} echeance(s) marquee(s) payee(s).")
+    return redirect('app_credit_detail', pk=credit.pk)
+
+
+# ─── Quittances du mois (ZIP) ──────────────────────────────────────────────
+
+@login_required
+@require_POST
+def quittances_zip_view(request, pk):
+    """Toutes les quittances d'un mois pour les baux d'un immeuble, en un ZIP."""
+    from core.pdf_generator import generer_zip_quittances
+
+    immeuble = get_object_or_404(
+        Immeuble.objects.prefetch_related(
+            'locaux__baux__tarifications', 'locaux__baux__occupants',
+        ),
+        pk=pk,
+    )
+    retour = f"{resolve_url('app_immeuble_detail', pk=pk)}?tab=locaux"
+    try:
+        debut_mois = datetime.strptime(request.POST.get('mois', ''), '%Y-%m').date()
+    except ValueError:
+        messages.error(request, "Mois invalide.")
+        return redirect(retour)
+
+    contenu, nb_quittances, erreurs = generer_zip_quittances(immeuble, debut_mois)
+    if not nb_quittances:
+        detail = " ".join(erreurs) if erreurs else "Aucun bail sur ce mois."
+        messages.error(
+            request,
+            f"Aucune quittance generee pour {debut_mois.strftime('%m/%Y')}. {detail}",
+        )
+        return redirect(retour)
+
+    nom = f"Quittances_{immeuble.pk}_{debut_mois.strftime('%Y-%m')}.zip"
+    reponse = HttpResponse(contenu, content_type='application/zip')
+    reponse['Content-Disposition'] = f'attachment; filename="{nom}"'
+    return reponse
+
+
+# ─── Mot de passe ──────────────────────────────────────────────────────────
+
+class MotDePasseView(PasswordChangeView):
+    """Changement de mot de passe de l'utilisateur connecte.
+
+    PasswordChangeView garde la session ouverte apres le changement.
+    """
+    form_class = MotDePasseForm
+    template_name = 'app/auth/mot_de_passe.html'
+    success_url = reverse_lazy('app_dashboard')
+
+    def form_valid(self, form):
+        messages.success(self.request, "Mot de passe modifie.")
+        return super().form_valid(form)

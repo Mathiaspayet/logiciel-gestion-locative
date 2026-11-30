@@ -120,4 +120,61 @@
         <p>Aucun local enregistre pour cet immeuble.</p>
     </div>
     {% endif %}
+
+    {% if locaux_data %}
+    <!-- Quittances du mois pour tout l'immeuble -->
+    <div class="mt-8 pt-6 border-t border-gray-200">
+        <h3 class="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-2">Quittances du mois</h3>
+        <form method="post" action="{% url 'app_quittances_zip' pk=immeuble.pk %}" class="flex flex-wrap items-center gap-3">
+            {% csrf_token %}
+            <input type="month" name="mois" value="{{ mois_courant }}" required
+                   class="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+            <button type="submit" class="px-3 py-2 text-sm text-white bg-blue-600 rounded-lg hover:bg-blue-700">
+                Telecharger toutes les quittances (ZIP)
+            </button>
+            <span class="text-xs text-gray-500">Une quittance par bail present ce mois-la (prorata si entree ou sortie).</span>
+        </form>
+    </div>
+    {% endif %}
+
+    <!-- Vacances locatives -->
+    <div class="mt-8 pt-6 border-t border-gray-200">
+        <div class="flex items-center justify-between mb-3">
+            <div>
+                <h3 class="text-sm font-semibold text-gray-500 uppercase tracking-wider">Periodes de vacance</h3>
+                <p class="text-xs text-gray-500">Servent au calcul du taux d'occupation.</p>
+            </div>
+            {% if locaux_data %}
+            <button hx-get="{% url 'app_vacance_create' immeuble_pk=immeuble.pk %}"
+                    hx-target="#modal-content" hx-swap="innerHTML"
+                    class="shrink-0 inline-flex items-center px-3 py-1.5 text-sm text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors">
+                <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
+                Nouvelle vacance
+            </button>
+            {% endif %}
+        </div>
+        {% if vacances %}
+        <div class="space-y-2">
+            {% for vacance in vacances %}
+            <div class="border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <p class="text-sm font-medium text-gray-900">Porte {{ vacance.local.numero_porte }} - {{ vacance.get_motif_display }}</p>
+                    <p class="text-xs text-gray-500">Du {{ vacance.date_debut|date:"d/m/Y" }} {% if vacance.date_fin %}au {{ vacance.date_fin|date:"d/m/Y" }}{% else %}(en cours){% endif %}
+                        - {{ vacance.duree_jours }} jour(s){% if vacance.notes %} - {{ vacance.notes }}{% endif %}</p>
+                </div>
+                <div class="flex items-center gap-3">
+                    <button hx-get="{% url 'app_vacance_edit' pk=vacance.pk %}"
+                            hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
+                    <button hx-get="{% url 'app_vacance_delete' pk=vacance.pk %}"
+                            hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-sm text-gray-500 py-4 text-center">Aucune periode de vacance declaree.</p>
+        {% endif %}
+    </div>
 </div>
