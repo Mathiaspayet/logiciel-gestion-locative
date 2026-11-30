@@ -14,9 +14,6 @@ Contenu de l'archive :
     db.sqlite3   copie coherente de la base (verifiee par PRAGMA integrity_check)
     media/       les fichiers uploades (absent s'il n'y en a aucun)
 """
-import sqlite3
-import tarfile
-import tempfile
 from pathlib import Path
 
 from django.conf import settings
@@ -37,38 +34,14 @@ class Command(BaseCommand):
         return Path(settings.DATABASES['default']['NAME'])
 
     def handle(self, *args, **options):
+        from core import sauvegardes
+
         destination = Path(options['destination'])
-        base = self.chemin_base()
-        media = Path(settings.MEDIA_ROOT)
-
-        if not base.is_file():
-            raise CommandError(f"Base de donnees introuvable : {base}")
-        if not destination.parent.is_dir():
-            raise CommandError(f"Le dossier de destination n'existe pas : {destination.parent}")
-
-        with tempfile.TemporaryDirectory() as dossier_tmp:
-            copie = Path(dossier_tmp) / 'db.sqlite3'
-
-            # Copie coherente, meme si l'application ecrit pendant la sauvegarde.
-            source = sqlite3.connect(base)
-            cible = sqlite3.connect(copie)
-            try:
-                source.backup(cible)
-                verification = cible.execute('PRAGMA integrity_check').fetchone()[0]
-            finally:
-                cible.close()
-                source.close()
-            if verification != 'ok':
-                raise CommandError(f"La copie de la base est corrompue : {verification}")
-
-            with tarfile.open(destination, 'w:gz') as archive:
-                archive.add(copie, arcname='db.sqlite3')
-                nb_fichiers = 0
-                if media.is_dir():
-                    archive.add(media, arcname='media')
-                    nb_fichiers = sum(1 for f in media.rglob('*') if f.is_file())
-
-        taille_ko = destination.stat().st_size // 1024
+        try:
+            resultat = sauvegardes.ecrire_archive(destination, base=self.chemin_base())
+        except sauvegardes.ErreurSauvegarde as erreur:
+            raise CommandError(str(erreur))
         self.stdout.write(self.style.SUCCESS(
-            f"Sauvegarde creee : {destination} ({taille_ko} Ko, base + {nb_fichiers} justificatif(s))"
+            f"Sauvegarde creee : {destination} ({resultat['taille_ko']} Ko, "
+            f"base + {resultat['nb_justificatifs']} justificatif(s))"
         ))

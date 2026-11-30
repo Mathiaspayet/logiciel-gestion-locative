@@ -118,6 +118,7 @@ urlpatterns = [
     path('documents/<str:jeton>/', views_app.document_lien_view, name='app_document_lien'),
     path('archives/fichier/', views_app.archives_fichier_view, name='app_archives_fichier'),
     path('reglages/', views_app.reglages_view, name='app_reglages'),
+    path('sauvegardes/<str:nom>/', views_app.sauvegarde_fichier_view, name='app_sauvegarde_fichier'),
 
     # Patrimoine
     path('patrimoine/', views_app.patrimoine_dashboard_view, name='app_patrimoine'),

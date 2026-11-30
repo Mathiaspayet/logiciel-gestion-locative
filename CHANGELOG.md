@@ -1,5 +1,19 @@
 # Changelog - Gestion Locative
 
+## [2026-11-30] - Sauvegardes automatiques faites par l'application
+
+- **Planificateur intégré** (`core/planificateur.py`, lancé au démarrage du
+  conteneur) : plus besoin de tâche dans le Planificateur du NAS pour la
+  sauvegarde. Rattrapage si le NAS était éteint à l'heure prévue.
+- **Sauvegarde de chaque nuit** (`core/sauvegardes.py`) : base + justificatifs
+  en une archive datée, dans un dossier du NAS réservé à l'application
+  (`/sauvegardes`) ; seules ses propres anciennes sauvegardes sont supprimées.
+- **Page Réglages** : heure, nombre gardé, activation, bouton « Sauvegarder
+  maintenant », liste téléchargeable, message rouge en cas de problème ;
+  Claude le signale aussi (`lister_alertes`).
+- Guide NAS : installation du dossier de sauvegardes et restauration sans SSH.
+- 5 tests (103 au total).
+
 ## [2026-11-30] - Connecteur Claude (MCP), étape 1
 
 Claude peut se connecter à l'application, comme pour l'appli Menus famille
