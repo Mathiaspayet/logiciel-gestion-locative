@@ -96,7 +96,12 @@ class ImmeubleForm(forms.ModelForm):
         self.fields['date_achat'].required = False
         self.fields['frais_notaire'].required = False
         self.fields['frais_agence'].required = False
-        self.fields['dossier_archives'].widget.attrs['placeholder'] = 'ex. Appart A/Documents gestion'
+        self.fields['dossier_archives'].widget.attrs['placeholder'] = 'ex. Bien A/Gestion locative'
+        self.fields['dossier_archives'].help_text = (
+            "Dossier où l'application (et Claude) peut ranger les documents de ce bien : chemin à "
+            "partir du dossier partagé des archives, ou chemin complet copié depuis le NAS ou Windows. "
+            "Vide : aucune écriture."
+        )
 
     def clean_dossier_archives(self):
         """Même contrôle que le connecteur Claude : dossier existant, dans les archives."""

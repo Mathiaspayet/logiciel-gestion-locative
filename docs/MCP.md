@@ -76,9 +76,11 @@ ci-dessous). Les règles sont dans le code (`gestion_locative/core/archives.py`)
 
 ### Installation : partager le dossier avec l'application (une fois)
 
-Le conteneur ne voit que ce qu'on lui donne. On lui ajoute une ligne dans
-`/volume1/docker/gestion-locative/docker-compose.yml`, sous `volumes:` du service
-`gestion-locative` :
+Le conteneur ne voit que ce qu'on lui donne. On lui ajoute une ligne dans le
+fichier compose du projet, dans `/volume1/docker/gestion-locative/` (selon
+l'installation, il s'appelle `docker-compose.yml` ou
+`docker-compose.synology.yml` : prendre celui qui existe), sous `volumes:` du
+service `gestion-locative`, juste après la ligne des `logs` :
 
 ```yaml
       # Archives des biens (lecture partout, écriture limitée par l'application)
@@ -87,23 +89,60 @@ Le conteneur ne voit que ce qu'on lui donne. On lui ajoute une ligne dans
 
 Sans SSH :
 
-1. **File Station** → `docker/gestion-locative` → clic droit sur
-   `docker-compose.yml` → **Ouvrir avec Éditeur de texte**, ajoutez la ligne
-   (guillemets compris : le chemin peut contenir des espaces), **Enregistrer**.
+1. **File Station** → `docker/gestion-locative` → clic droit sur le fichier
+   compose → **Ouvrir avec Éditeur de texte**, ajoutez la ligne (guillemets
+   compris : le chemin peut contenir des espaces), **Enregistrer**.
 2. **Panneau de configuration → Planificateur de tâches → Créer → Tâche planifiée
-   → Script défini par l'utilisateur**. Utilisateur : `root`. Programmer :
-   **Exécuter à la date suivante** (aujourd'hui), **Ne pas répéter**. Script :
+   → Script défini par l'utilisateur**. Nom : « Gestion locative – Appliquer les
+   réglages ». Utilisateur : `root`. Programmer : **Exécuter à la date suivante**
+   (aujourd'hui), **Ne pas répéter**. Script (adapter les deux lignes marquées) :
 
    ```bash
-   export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"; cd /volume1/docker/gestion-locative && docker compose up -d
+   export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"
+   COMPOSE=docker-compose.synology.yml                 # <- nom du fichier compose
+   ARCHIVES="/volume1/CHEMIN/DE/VOS/ARCHIVES"          # <- même chemin que dans le fichier
+   J=/volume1/docker/gestion-locative/journal-compose.txt
+   cd /volume1/docker/gestion-locative || exit 1
+   {
+     date
+     if [ ! -d "$ARCHIVES" ]; then
+       echo "ARRET : dossier des archives introuvable, rien n'a ete change."; exit 1
+     fi
+     if ! docker compose -p gestion-locative -f "$COMPOSE" config -q; then
+       echo "ARRET : erreur dans $COMPOSE, rien n'a ete change."; exit 1
+     fi
+     echo "== Lancement"; docker compose -p gestion-locative -f "$COMPOSE" up -d gestion-locative
+     echo "== Conteneur"; docker ps -a --filter name=gestion_locative --format '{{.Names}} : {{.Status}}'
+     echo "== Dossiers partages"; docker inspect gestion_locative --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'
+   } > "$J" 2>&1
    ```
 
-   (La première partie indique où se trouve `docker` : le Planificateur de tâches
-   ne le sait pas toujours.)
+   Pourquoi ce script est prudent :
+   - il vérifie le dossier et le fichier **avant** d'agir : en cas de problème,
+     l'application continue de tourner telle quelle ;
+   - `-p gestion-locative` garde le nom du projet, donc **la même base de
+     données** (un autre nom créerait une base vide) ;
+   - `gestion-locative` à la fin ne relance que ce service : un Watchtower
+     installé dans un autre projet n'est pas touché ;
+   - `export PATH` indique où se trouve `docker` (le Planificateur ne le sait pas
+     toujours).
 
-3. Sélectionnez la tâche → **Exécuter**. L'application redémarre (quelques
-   secondes) avec le dossier partagé.
+3. Sélectionnez la tâche → **Exécuter**. Le conteneur est recréé (quelques
+   secondes) avec le dossier partagé. Le compte rendu est dans
+   `docker/gestion-locative/journal-compose.txt`.
 4. Vérifiez dans **Réglages** : « Le dossier des archives est accessible ».
+
+Gardez cette tâche : la relancer applique toute modification du fichier compose
+ou du `.env`. (Un simple redémarrage du conteneur ne suffit pas : les dossiers
+partagés sont fixés à sa création.)
+
+### Choisir le dossier d'un bien
+
+Fiche de l'immeuble → **Modifier** → « Dossier d'archives », ou avec Claude
+(« montre-moi les dossiers des archives »). Le chemin s'indique à partir du
+dossier partagé (« Bien A/Gestion locative ») ; le chemin complet copié depuis le
+NAS ou Windows est aussi accepté : l'application retrouve la partie qui se trouve
+dans les archives.
 
 ## Retirer l'accès à Claude
 
