@@ -45,8 +45,7 @@ python manage.py migrate
 python manage.py runserver
 
 # 4. Accéder à l'interface
-http://127.0.0.1:8000/app/    # Interface custom
-# ou http://127.0.0.1:8000/admin/  # Admin legacy
+http://127.0.0.1:8000/app/    # Interface (l'ancien /admin/ a ete supprime)
 ```
 
 ### Linux/Mac
@@ -70,8 +69,7 @@ python manage.py createsuperuser
 python manage.py runserver
 
 # 6. Accéder à l'interface
-http://127.0.0.1:8000/app/    # Interface custom
-# ou http://127.0.0.1:8000/admin/  # Admin legacy
+http://127.0.0.1:8000/app/    # Interface (l'ancien /admin/ a ete supprime)
 ```
 
 ---
@@ -82,7 +80,7 @@ http://127.0.0.1:8000/app/    # Interface custom
 gestion_locative/
 ├── core/
 │   ├── models.py          # 18 modeles (Bail, BailTarification, CreditImmobilier...)
-│   ├── views.py           # Vues generation documents PDF + dashboards admin
+│   ├── views.py           # Vues generation documents PDF (routes /api/)
 │   ├── views_app.py       # ~50 vues interface custom (/app/) - CRUD, onglets, patrimoine
 │   ├── urls_app.py        # 88 routes interface custom
 │   ├── forms.py           # 14 ModelForms (CRUD tous les modeles)
@@ -92,8 +90,8 @@ gestion_locative/
 │   ├── calculators.py     # Logique metier baux (BailCalculator)
 │   ├── patrimoine_calculators.py  # Patrimoine, rentabilite, fiscalite
 │   ├── exceptions.py      # TarificationNotFoundError, etc.
-│   ├── admin.py           # 16+ classes admin + actions
-│   ├── urls.py            # Routes admin/PDF (11 endpoints)
+│   ├── urls.py            # Routes des documents PDF (/api/)
+│   ├── management/commands/sauvegarder.py  # Sauvegarde base + justificatifs
 │   ├── templates/app/     # 20 templates interface custom (Tailwind + HTMX)
 │   └── migrations/        # Historique BDD (0011-0017 importants)
 ├── gestion_locative/
@@ -258,13 +256,16 @@ return redirect('creer_tarification_from_revision')
 
 **Code implique** : `views_app.py::local_create_view`, `forms.py::LocalForm`
 
-### Scenario 4 : Generer une Quittance (via admin legacy)
+### Scenario 4 : Generer une Quittance
 
 ```
-/admin/ → Baux → Selectionner bail → Action "Telecharger quittance PDF"
+/app/ → Immeuble → onglet Locaux → Bail → onglet Documents → « Quittance de loyer »
 → Formulaire : Selectionner periodes
 → Cliquer "Generer"
 → PDF telecharge
+
+Toutes les quittances d'un mois pour un immeuble :
+onglet Locaux → « Quittances du mois » → choisir le mois → ZIP telecharge
 ```
 
 **Code implique** : `views.py::generer_quittance_pdf`

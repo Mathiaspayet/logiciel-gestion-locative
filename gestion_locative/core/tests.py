@@ -499,9 +499,6 @@ class ToutesLesPagesTests(TestCase):
             f'/app/immeubles/{i}/depenses/creer/', f'/app/immeubles/{i}/cles/creer/',
             f'/app/cles/{c}/quotesparts/creer/', f'/app/immeubles/{i}/consommations/creer/',
             f'/app/baux/{b}/regularisations/creer/', f'/app/baux/{b}/ajustements/creer/',
-            '/admin/', '/admin/core/immeuble/', '/admin/core/bail/',
-            '/admin/core/regularisation/', '/admin/core/creditimmobilier/',
-            '/admin/core/bailtarification/', '/admin/core/vacancelocative/',
             f'/api/quittance/{b}/',
             f'/api/avis_echeance/{b}/', f'/api/regularisation/{b}/',
             f'/api/solde_tout_compte/{b}/',
@@ -702,18 +699,6 @@ class CreditModifieTests(ConnecteFixture):
         avant = list(self.credit.echeances.values_list('pk', flat=True))
         self._modifier(nom_banque='Nouveau nom')
         self.assertEqual(list(self.credit.echeances.values_list('pk', flat=True)), avant)
-
-    def test_creation_dans_l_admin_genere_l_echeancier(self):
-        self.client.post('/admin/core/creditimmobilier/add/', {
-            'immeuble': self.immeuble.pk, 'nom_banque': 'Admin', 'numero_pret': '',
-            'capital_emprunte': '50000', 'taux_interet': '1.5', 'duree_mois': '120',
-            'date_debut': '2024-01-01', 'type_credit': 'AMORTISSABLE',
-            'assurance_mensuelle': '0',
-            'echeances-TOTAL_FORMS': '0', 'echeances-INITIAL_FORMS': '0',
-            'echeances-MIN_NUM_FORMS': '0', 'echeances-MAX_NUM_FORMS': '1000',
-        })
-        credit = CreditImmobilier.objects.get(nom_banque='Admin')
-        self.assertEqual(credit.echeances.count(), 120)
 
 
 class CreditsEnCoursTests(BaseFixture):
@@ -1245,3 +1230,23 @@ class MotDePasseTests(ConnecteFixture):
         self.assertTrue(self.user.check_password('Nouveau-mot-de-passe-2026'))
         # La session reste ouverte apres le changement
         self.assertEqual(self.client.get('/app/').status_code, 200)
+
+
+# =============================================================================
+# Etape 3 : plus d'interface d'administration Django
+# =============================================================================
+
+class SansAdminTests(BaseFixture):
+
+    def test_admin_supprimee(self):
+        User.objects.create_superuser('admin', 'a@b.c', 'motdepasse-solide-1')
+        self.client.login(username='admin', password='motdepasse-solide-1')
+        self.assertEqual(self.client.get('/admin/').status_code, 404)
+        self.assertEqual(self.client.get('/admin/login/').status_code, 404)
+
+    def test_pages_pdf_protegees_par_la_connexion_de_l_application(self):
+        bail = Bail.objects.create(local=self.local, date_debut=date(2024, 1, 1))
+        for url in (f'/api/quittance/{bail.pk}/', f'/api/revision_loyer/{bail.pk}/'):
+            reponse = self.client.get(url)
+            self.assertEqual(reponse.status_code, 302, url)
+            self.assertTrue(reponse['Location'].startswith('/app/login/'), url)

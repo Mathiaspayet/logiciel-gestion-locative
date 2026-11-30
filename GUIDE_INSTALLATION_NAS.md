@@ -215,10 +215,10 @@ Lancement de Gunicorn...
 Ouvre ton navigateur sur ton PC (connecté au même réseau) :
 
 ```
-http://192.168.1.XX:8000/admin/
+http://192.168.1.XX:8000/app/
 ```
 
-Tu devrais voir la page de connexion Jazzmin. Connecte-toi avec le compte admin défini dans `.env`.
+Tu devrais voir la page de connexion de l'application. Connecte-toi avec le compte admin défini dans `.env`.
 
 ---
 
@@ -282,13 +282,13 @@ sudo docker compose restart gestion-locative
 Depuis ton téléphone (en 4G/5G, PAS en WiFi) :
 
 ```
-http://100.x.y.z:8000/admin/
+http://100.x.y.z:8000/app/
 ```
 
 ou
 
 ```
-http://synology-ds218.tail12345.ts.net:8000/admin/
+http://synology-ds218.tail12345.ts.net:8000/app/
 ```
 
 ---
@@ -342,7 +342,7 @@ sudo docker compose restart gestion-locative
 
 ### Checklist finale
 
-- [ ] `http://192.168.1.XX:8000/admin/` → page de connexion (réseau local)
+- [ ] `http://192.168.1.XX:8000/app/` → page de connexion (réseau local)
 - [ ] Connexion avec le compte admin → Dashboard visible
 - [ ] Depuis le téléphone en 4G via Tailscale → page accessible
 - [ ] Créer/modifier un bail → fonctionne

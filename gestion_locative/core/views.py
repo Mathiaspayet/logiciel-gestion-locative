@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 from django.http import HttpResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.db import transaction
-from django.contrib.admin.views.decorators import staff_member_required
+from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.utils import timezone
@@ -136,7 +136,7 @@ def generer_periodes_disponibles(bail, nb_periodes=None):
 # VUES PDF (Refactorisées)
 # ============================================================================
 
-@staff_member_required
+@login_required
 def generer_quittance_pdf(request, pk):
     """
     Génère une quittance de loyer pour un bail.
@@ -203,7 +203,7 @@ def generer_quittance_pdf(request, pk):
         return HttpResponse("Une erreur interne est survenue. Consultez les logs pour plus de détails.", status=500)
 
 
-@staff_member_required
+@login_required
 def generer_avis_echeance_pdf(request, pk):
     """
     Génère un avis d'échéance pour un bail.
@@ -267,7 +267,7 @@ def generer_avis_echeance_pdf(request, pk):
 # VUES PDF REFACTORISÉES - RÉGULARISATION
 # ============================================================================
 
-@staff_member_required
+@login_required
 def generer_regularisation_pdf(request, pk):
     """
     Génère le décompte de régularisation de charges sur une période donnée.
@@ -335,7 +335,7 @@ def generer_regularisation_pdf(request, pk):
 # VUES PDF REFACTORISÉES - SOLDE DE TOUT COMPTE
 # ============================================================================
 
-@staff_member_required
+@login_required
 def generer_solde_tout_compte_pdf(request, pk):
     """
     Génère l'arrêté de compte de fin de bail (Solde de tout compte).
@@ -461,7 +461,7 @@ def fetch_insee_indices(url, limit=8, max_retries=2):
     return []
 
 
-@staff_member_required
+@login_required
 def generer_revision_loyer_pdf(request, pk):
     """
     Génère le courrier de révision de loyer et redirige vers assistant si update_bail.
@@ -566,7 +566,7 @@ def generer_revision_loyer_pdf(request, pk):
 # ASSISTANT CRÉATION TARIFICATION (après révision)
 # ============================================================================
 
-@staff_member_required
+@login_required
 def creer_tarification_from_revision(request, pk):
     """
     Assistant de création de tarification suite à une révision IRL/ILC.

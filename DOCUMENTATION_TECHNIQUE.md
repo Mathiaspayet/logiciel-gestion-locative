@@ -1,7 +1,17 @@
 # Documentation Technique - Système de Gestion Locative
 
-**Version** : 3.0 (Interface Custom)
-**Dernière mise à jour** : Février 2026
+**Version** : 3.1 (Interface Custom seule)
+**Dernière mise à jour** : Novembre 2026
+
+> **Novembre 2026 — l'interface d'administration Django (`/admin/`, Jazzmin) a
+> été supprimée.** Toute la gestion se fait dans `/app/`, y compris ce qui
+> n'existait que dans l'admin : propriétaires, charges fiscales et justificatifs,
+> amortissements, vacances locatives, correction des tarifications, échéances
+> payées, quittances du mois en ZIP, mot de passe. Les anciens tableaux de bord
+> `/api/patrimoine/...` et `/api/fiscal/...` ont aussi disparu. Les passages de ce
+> document qui décrivent l'admin (actions, classes `*Admin`, Jazzmin) sont
+> historiques. Les pages de génération PDF restent sous `/api/` et demandent
+> une connexion à l'application. Détail : `CHANGELOG.md`.
 
 ---
 
@@ -42,7 +52,6 @@
 *   **Framework Web** : Django 5.2 LTS (version exacte épinglée dans `requirements.txt`)
 *   **Base de Données** : SQLite (développement) / PostgreSQL compatible
 *   **Génération PDF** : ReportLab
-*   **Interface Admin (legacy)** : Django Admin avec Jazzmin 3.0.5 (accessible sur `/admin/`)
 *   **Interface Custom (v3.0)** : Django Templates + HTMX + Tailwind CSS (accessible sur `/app/`)
 *   **Templates** : Django Templates
 
