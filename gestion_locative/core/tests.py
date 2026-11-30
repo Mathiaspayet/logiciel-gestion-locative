@@ -502,8 +502,7 @@ class ToutesLesPagesTests(TestCase):
             '/admin/', '/admin/core/immeuble/', '/admin/core/bail/',
             '/admin/core/regularisation/', '/admin/core/creditimmobilier/',
             '/admin/core/bailtarification/', '/admin/core/vacancelocative/',
-            '/api/patrimoine/dashboard/', f'/api/patrimoine/immeuble/{i}/',
-            f'/api/fiscal/immeuble/{i}/', f'/api/quittance/{b}/',
+            f'/api/quittance/{b}/',
             f'/api/avis_echeance/{b}/', f'/api/regularisation/{b}/',
             f'/api/solde_tout_compte/{b}/',
         ]
@@ -878,9 +877,8 @@ class AdressesInvalidesTests(ConnecteFixture):
         self.assertEqual(self.client.get(f'/app/immeubles/{self.immeuble.pk}/?tab=xyz').status_code, 200)
 
     def test_annee_illisible(self):
-        for url in (f'/app/immeubles/{self.immeuble.pk}/fiscal/?annee=abc',
-                    f'/api/fiscal/immeuble/{self.immeuble.pk}/?annee=abc'):
-            self.assertEqual(self.client.get(url).status_code, 200, url)
+        url = f'/app/immeubles/{self.immeuble.pk}/fiscal/?annee=abc'
+        self.assertEqual(self.client.get(url).status_code, 200)
 
     def test_onglet_documents_affiche_les_dates(self):
         bail = Bail.objects.create(local=self.local, date_debut=date(2024, 1, 1), date_fin=date(2024, 3, 31))
@@ -970,3 +968,37 @@ class SauvegardeTests(TestCase):
                 noms = contenu.getnames()
         self.assertIn('db.sqlite3', noms)
         self.assertIn('media/justificatifs_fiscaux/taxe.pdf', noms)
+
+
+class IndicateursImmeubleTests(BaseFixture):
+    """Etape 1 : indicateurs de l'ancien tableau de bord repris dans /app/."""
+
+    def test_indicateurs(self):
+        bail = Bail.objects.create(local=self.local, date_debut=date(2020, 1, 1))
+        BailTarification.objects.create(bail=bail, date_debut=date(2020, 1, 1), loyer_hc=Decimal("1000"))
+        credit = CreditImmobilier.objects.create(
+            immeuble=self.immeuble, nom_banque="B", capital_emprunte=Decimal("100000"),
+            taux_interet=Decimal("0"), duree_mois=200, date_debut=timezone.localdate() - timedelta(days=30),
+        )
+        ind = RatiosCalculator.get_indicateurs_immeuble(self.immeuble)
+
+        self.assertEqual(ind['surface_totale'], Decimal("50"))
+        self.assertAlmostEqual(ind['loyer_m2_mensuel'], 20.0)          # 1000 / 50
+        self.assertAlmostEqual(ind['prix_m2_achat'], 4400.0)           # 220 000 / 50
+        self.assertAlmostEqual(ind['ratio_endettement'], 50.0)         # 500 / 1000
+        self.assertAlmostEqual(ind['multiplicateur'], 200000 / 12000)  # valeur / loyers annuels
+        self.assertEqual(credit.mensualite, Decimal("500.00"))
+
+    def test_sans_loyer_ni_surface(self):
+        self.local.surface_m2 = Decimal("0")
+        self.local.save()
+        ind = RatiosCalculator.get_indicateurs_immeuble(self.immeuble)
+        self.assertIsNone(ind['ratio_endettement'])
+        self.assertIsNone(ind['prix_m2_achat'])
+
+    def test_onglet_general(self):
+        User.objects.create_superuser('admin', 'a@b.c', 'motdepasse-solide-1')
+        self.client.login(username='admin', password='motdepasse-solide-1')
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/tab/general/').content.decode()
+        self.assertIn("Ratio d'endettement", html)
+        self.assertIn("Prix d'achat (hors frais)", html)

@@ -32,7 +32,7 @@ from core.patrimoine_calculators import (
     FiscaliteCalculator, CreditGenerator,
 )
 
-from core.views import generer_periodes_disponibles, annee_demandee
+from core.views import generer_periodes_disponibles
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,18 @@ TAUX_REVALORISATION_ANNUEL = Decimal('1.02')
 # (et non une erreur 500 « gabarit introuvable »).
 ONGLETS_IMMEUBLE = ('general', 'locaux', 'finances', 'consommations', 'estimations')
 ONGLETS_BAIL = ('info', 'occupants', 'regularisations', 'documents')
+
+
+def annee_demandee(request, defaut):
+    """Annee lue dans ?annee=, ou la valeur par defaut si elle est absente ou illisible.
+
+    Une adresse modifiee a la main (?annee=abc) ne doit pas provoquer une erreur 500.
+    """
+    try:
+        annee = int(request.GET.get('annee', defaut))
+    except (TypeError, ValueError):
+        return defaut
+    return annee if 1900 <= annee <= 2200 else defaut
 
 
 def _onglet_actif(request, onglets, defaut):
@@ -279,7 +291,9 @@ def immeuble_tab_view(request, pk, tab):
     }
 
     # Données spécifiques par onglet
-    if tab == 'locaux':
+    if tab == 'general':
+        context['indicateurs'] = RatiosCalculator.get_indicateurs_immeuble(immeuble, aujourd_hui)
+    elif tab == 'locaux':
         locaux_data = []
         for local in immeuble.locaux.all():
             # Meme definition du « bail en cours » que les calculs financiers.

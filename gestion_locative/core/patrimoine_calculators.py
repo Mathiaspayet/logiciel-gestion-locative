@@ -553,6 +553,41 @@ class RatiosCalculator:
         return float(total_mensualites / total_loyers * 100)
 
     @staticmethod
+    def get_indicateurs_immeuble(immeuble, target_date=None):
+        """
+        Surface, prix au m², loyer au m², ratio d'endettement et multiplicateur.
+
+        Les ratios utilisent les loyers hors charges des baux en cours et les
+        mensualités des seuls prêts en cours, comme le cash-flow. Un indicateur
+        incalculable (surface ou loyers nuls) vaut None, jamais 0.
+        """
+        surface = sum(
+            (local.surface_m2 or Decimal('0') for local in immeuble.locaux.all()), Decimal('0')
+        )
+        valeur = PatrimoineCalculator.get_valeur_actuelle(immeuble) or None
+        cout = immeuble.cout_total_acquisition if immeuble.prix_achat else None
+        loyers_hc = RentabiliteCalculator.get_loyers_mensuels_en_cours(immeuble, target_date)
+        mensualites = RentabiliteCalculator.get_mensualites_en_cours(immeuble, target_date)
+
+        def ratio(numerateur, denominateur, facteur=1):
+            if numerateur is None or not denominateur:
+                return None
+            return float(numerateur / denominateur * facteur)
+
+        return {
+            'surface_totale': surface,
+            'prix_m2_achat': ratio(cout, surface),
+            'prix_m2_actuel': ratio(valeur, surface),
+            'loyer_m2_mensuel': ratio(loyers_hc, surface),
+            'loyers_hc_mensuels': loyers_hc,
+            'mensualites': mensualites,
+            # Part des loyers HC absorbée par les mensualités de crédit
+            'ratio_endettement': ratio(mensualites, loyers_hc, 100),
+            # Nombre d'années de loyers HC pour atteindre la valeur du bien
+            'multiplicateur': ratio(valeur, loyers_hc * 12),
+        }
+
+    @staticmethod
     def get_taux_vacance(immeuble, annee):
         """
         Calcule le taux de vacance : Jours vacants / 365 × 100

@@ -517,7 +517,7 @@ class ImmeubleAdmin(admin.ModelAdmin):
             return
         immeuble = queryset.first()
         from django.shortcuts import redirect
-        return redirect('bilan_fiscal_immeuble', immeuble_id=immeuble.pk)
+        return redirect('app_bilan_fiscal', pk=immeuble.pk)
 
 @admin.register(Occupant)
 class OccupantAdmin(admin.ModelAdmin):
