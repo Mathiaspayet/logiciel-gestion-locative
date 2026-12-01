@@ -309,7 +309,7 @@ def lire_immeuble(utilisateur, immeuble_id):
     "lire_bail", "Détail d'un bail",
     "Un bail : local, dates, fréquence, dépôt de garantie, TVA, occupants avec e-mail et téléphone, "
     "historique complet des tarifications (loyer HC, charges, taxes, indice), régularisations, "
-    "ajustements et alertes sur les tarifications.",
+    "ajustements, alertes sur les tarifications et derniers documents générés (copies gardées).",
     {"bail_id": ENTIER}, requis=("bail_id",), lecture_seule=True,
 )
 def lire_bail(utilisateur, bail_id):
@@ -340,6 +340,11 @@ def lire_bail(utilisateur, bail_id):
         "alertes": BailCalculator.alertes_tarifications(bail, aujourd_hui),
         "quittance_automatique": bail.quittance_auto,
         "derniers_envois": [_envoi_resume(e) for e in bail.envois.all()[:5]],
+        "documents_generes": [
+            {"id": d.pk, "type": d.type_document, "libelle": d.libelle, "genere_le": d.genere_le,
+             "source": d.get_source_display()}
+            for d in bail.documents_generes.all()[:20]
+        ],
     }
 
 
@@ -541,7 +546,10 @@ def lister_alertes(utilisateur):
     "preparer_document", "Préparer un document (PDF)",
     "Calcule et fabrique un document pour un bail. Renvoie les montants, un lien de téléchargement "
     "(valable 7 jours, connexion à l'application nécessaire) et, avec archiver=true, le chemin du PDF "
-    "enregistré dans le dossier d'archives du bien. "
+    "enregistré dans le dossier d'archives du bien. Une copie est gardée dans la liste « Documents "
+    "générés » du bail (onglet Documents), où la personne peut l'ouvrir, la regénérer ou la supprimer ; "
+    "le même document refait remplace l'ancienne copie. conserver=false pour un simple calcul de "
+    "vérification, sans copie. "
     "type=quittance ou avis_echeance : « mois » = liste de mois AAAA-MM (un PDF, une page par période ; "
     "montants au prorata en cas d'entrée, de sortie ou de révision en cours de période ; pour un bail "
     "trimestriel, donner le premier mois de chaque trimestre). "
@@ -557,12 +565,13 @@ def lister_alertes(utilisateur):
         "enregistrer_regularisation": BOOLEEN,
         "nouvel_indice": NOMBRE, "trimestre": TEXTE, "date_application": DATE,
         "archiver": {"type": "boolean", "description": "Enregistrer aussi le PDF dans le dossier d'archives du bien."},
+        "conserver": {"type": "boolean", "description": "Garder une copie dans « Documents générés » (par défaut : oui)."},
     },
     requis=("type", "bail_id"),
 )
 def preparer_document(utilisateur, type, bail_id, mois=None, date_debut=None, date_fin=None,
                       enregistrer_regularisation=False, nouvel_indice=None, trimestre=None,
-                      date_application=None, archiver=False):
+                      date_application=None, archiver=False, conserver=True):
     params = {"type": type, "bail_id": bail_id}
     if type in ('quittance', 'avis_echeance'):
         params["mois"] = mois or []
@@ -580,6 +589,12 @@ def preparer_document(utilisateur, type, bail_id, mois=None, date_debut=None, da
     except documents.ErreurDocument as e:
         raise ErreurOutil(str(e))
 
+    copie = None
+    if conserver:
+        copie = documents.conserver(
+            {**params, "enregistrer_regularisation": bool(enregistrer_regularisation and type == 'regularisation')},
+            document, source='CLAUDE')
+
     chemin_archive = None
     if archiver:
         chemin_archive = _erreur_archives(
@@ -592,6 +607,7 @@ def preparer_document(utilisateur, type, bail_id, mois=None, date_debut=None, da
         "bail_id": bail_id,
         "montants": document['resume'],
         "lien_telechargement": lien,
+        "copie_dans_l_application": {"id": copie.pk, "libelle": copie.libelle} if copie else None,
         "archive": {
             "chemin": chemin_archive,
             "lien": _url(reverse('app_archives_fichier') + '?' + urlencode({'chemin': chemin_archive})),

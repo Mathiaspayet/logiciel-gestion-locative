@@ -1,5 +1,23 @@
 # Changelog - Gestion Locative
 
+## [2026-12-01] - Documents générés : copie gardée, regénérer, supprimer
+
+- Chaque document fabriqué pour un bail (quittance, avis d'échéance,
+  régularisation, courrier de révision, solde de tout compte) est gardé dans
+  une liste « Documents générés » de l'onglet Documents du bail, qu'il ait été
+  fait depuis l'application, par Claude ou envoyé par e-mail.
+- Boutons Ouvrir, Regénérer (refait le document avec les données du moment et
+  dit si les montants ont changé ; une régularisation enregistrée met aussi
+  l'historique à jour) et Supprimer (la copie seulement).
+- Le même document refait remplace l'ancienne copie (pas de doublon).
+- Connecteur : `preparer_document` garde une copie (sauf `conserver=false`) ;
+  `lire_bail` liste les derniers documents.
+- Modèle `DocumentGenere` (migration 0024) ; le fichier est effacé avec sa
+  fiche, y compris quand le bail est supprimé.
+- L'onglet ouvert d'un bail est noté dans l'adresse.
+- Tests : 5 nouveaux (142 au total) ; ils écrivent leurs fichiers dans un
+  dossier temporaire.
+
 ## [2026-12-01] - Correctif : provisions sur taxes dans la régularisation
 
 - La régularisation ne déduisait que les provisions « charges » et oubliait

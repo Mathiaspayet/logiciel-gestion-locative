@@ -102,6 +102,12 @@ la page Réglages.
 faut être connecté à l'application pour l'ouvrir. Le lien refabrique le document à
 la demande et n'enregistre jamais rien. Une régularisation n'est ajoutée à
 l'historique du bail que si vous le demandez explicitement à Claude.
+Une copie du PDF est aussi gardée dans la liste **Documents générés** du bail
+(onglet Documents), avec ceux faits depuis l'application et les quittances
+envoyées par e-mail : on peut l'y ouvrir, la **regénérer** avec les données du
+moment (après une correction) ou la supprimer. Le même document refait remplace
+l'ancienne copie. Pour un simple calcul de vérification, Claude passe
+`conserver=false`.
 
 ## Factures photographiées
 

@@ -53,6 +53,11 @@ charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
 - Chrome du NAS (`core/chrome.py`, projet `veille_chrome_nas`) : ses
   téléchargements sont montés en lecture seule ; l'application n'écrit que dans
   le dossier « à déposer », et n'y remplace que ses dossiers `AAAA-Tn`.
+- Documents PDF d'un bail (quittance, avis, régularisation, révision, solde) :
+  les fabriquer par `documents.produire_document()` puis en garder une copie
+  par `documents.conserver()` (liste « Documents générés », modèle
+  `DocumentGenere`, regénérable). Les tests n'écrivent jamais dans `media/` du
+  projet (dossier temporaire, `setUpModule` de `core/tests.py`).
 - Sauvegardes (`core/sauvegardes.py`) : dossier `/sauvegardes` réservé à
   l'application, qui n'y supprime que ses propres fichiers
   `gestion_locative_*.tar.gz`.

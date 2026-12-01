@@ -25,7 +25,7 @@ from core.models import (
     Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
     Regularisation, EstimationValeur, CreditImmobilier, EcheanceCredit,
     CleRepartition, QuotePart, Depense, Consommation, Ajustement,
-    ChargeFiscale, Amortissement, VacanceLocative,
+    ChargeFiscale, Amortissement, VacanceLocative, DocumentGenere,
 )
 from core.forms import (
     DepenseQuickForm, ImmeubleForm, LocalForm, BailForm,
@@ -436,6 +436,7 @@ def bail_tab_view(request, pk, tab):
         context['ajustements'] = bail.ajustements.all()
     elif tab == 'documents':
         context['periodes_disponibles'] = generer_periodes_disponibles(bail)
+        context['documents_generes'] = bail.documents_generes.all()
 
     template = f'app/baux/_tab_{tab}.html'
     return render(request, template, context)
@@ -1454,6 +1455,61 @@ def document_lien_view(request, jeton):
     reponse = HttpResponse(document['pdf'], content_type='application/pdf')
     reponse['Content-Disposition'] = _disposition('inline', document['nom_fichier'])
     return reponse
+
+
+# ─── Documents générés (copies gardées des PDF fabriqués) ─────────────────
+
+@login_required
+def document_genere_fichier_view(request, pk):
+    """Ouvre la copie gardée d'un document (PDF) dans le navigateur."""
+    import os
+    from django.http import FileResponse
+
+    copie = get_object_or_404(DocumentGenere, pk=pk)
+    if not copie.fichier or not copie.fichier.storage.exists(copie.fichier.name):
+        raise Http404("Fichier introuvable")
+    reponse = FileResponse(copie.fichier.open('rb'), content_type='application/pdf')
+    reponse['Content-Disposition'] = _disposition('inline', os.path.basename(copie.fichier.name))
+    return reponse
+
+
+@login_required
+@require_POST
+def document_genere_regenerer_view(request, pk):
+    """Refait le document avec les données actuelles et renvoie la liste à jour (HTMX)."""
+    from core import documents
+
+    copie = get_object_or_404(DocumentGenere, pk=pk)
+    bail = copie.bail
+    try:
+        copie, modifies = documents.regenerer(copie)
+        if modifies is None:
+            message, alerte = f"« {copie.libelle} » refait avec les données actuelles.", False
+        elif modifies:
+            message, alerte = (f"« {copie.libelle} » refait : les montants ont changé depuis la "
+                               "version précédente.", True)
+        else:
+            message, alerte = f"« {copie.libelle} » refait : montants identiques.", False
+        if copie.params.get('enregistrer_regularisation'):
+            message += " L'historique des régularisations du bail est mis à jour aussi."
+    except documents.ErreurDocument as erreur:
+        message, alerte = f"Impossible de regénérer ce document : {erreur}", True
+    return render(request, 'app/baux/_documents_generes.html', {
+        'bail': bail, 'documents_generes': bail.documents_generes.all(),
+        'message': message, 'alerte': alerte,
+    })
+
+
+@login_required
+def document_genere_supprimer_view(request, pk):
+    """Supprime la copie gardée (et son fichier) ; le document peut toujours être refait."""
+    copie = get_object_or_404(DocumentGenere, pk=pk)
+    return _suppression_modal(
+        request, copie, f'/app/documents-generes/{pk}/supprimer/',
+        redirection=f'/app/baux/{copie.bail_id}/?tab=documents',
+        avertissement="Seule la copie gardée dans l'application est supprimée (et pas une "
+                      "régularisation enregistrée dans l'historique).",
+    )
 
 
 def _disposition(mode, nom_fichier):

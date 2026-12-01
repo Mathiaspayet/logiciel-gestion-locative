@@ -121,6 +121,11 @@ urlpatterns = [
 
     # Connecteur Claude : documents preparés, archives du NAS, réglages
     path('documents/<str:jeton>/', views_app.document_lien_view, name='app_document_lien'),
+    path('documents-generes/<int:pk>/', views_app.document_genere_fichier_view, name='app_document_genere'),
+    path('documents-generes/<int:pk>/regenerer/', views_app.document_genere_regenerer_view,
+         name='app_document_genere_regenerer'),
+    path('documents-generes/<int:pk>/supprimer/', views_app.document_genere_supprimer_view,
+         name='app_document_genere_supprimer'),
     path('archives/fichier/', views_app.archives_fichier_view, name='app_archives_fichier'),
     path('reglages/', views_app.reglages_view, name='app_reglages'),
     path('sauvegardes/<str:nom>/', views_app.sauvegarde_fichier_view, name='app_sauvegarde_fichier'),
