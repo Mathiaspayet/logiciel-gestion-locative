@@ -1,5 +1,17 @@
 # Changelog - Gestion Locative
 
+## [2026-11-30] - Chrome du NAS : téléchargements et dépôt chez le comptable
+
+- `core/chrome.py` : échange de fichiers avec le Chrome du NAS (projet
+  veille_chrome_nas). Ses téléchargements (lecture seule) entrent dans les
+  factures reçues ; les justificatifs d'un trimestre sont préparés dans un
+  dossier que le pont Playwright peut déposer sur un site.
+- Outils `lister_telechargements_chrome`, `importer_telechargements_chrome`,
+  `preparer_depot_comptable` ; consignes du serveur MCP.
+- docker-compose : deux dossiers partagés (commentés) ; script « Appliquer les
+  réglages » : vérification des dossiers du Chrome du NAS.
+- 3 tests (126 au total).
+
 ## [2026-11-30] - Point trimestriel au comptable
 
 - **Mention « payée par compte perso »** sur les dépenses et charges fiscales

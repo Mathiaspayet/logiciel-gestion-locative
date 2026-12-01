@@ -169,6 +169,12 @@ ARCHIVES_DIR = Path(os.environ.get('DJANGO_ARCHIVES_DIR', '/archives'))
 # a l'application (voir core/sauvegardes.py et GUIDE_INSTALLATION_NAS.md).
 SAUVEGARDES_DIR = Path(os.environ.get('DJANGO_SAUVEGARDES_DIR', '/sauvegardes'))
 
+# Échange de fichiers avec le Chrome du NAS (projet veille_chrome_nas), montés
+# par le docker-compose : ses téléchargements (lecture seule) et le dossier des
+# fichiers à déposer sur un site. Voir core/chrome.py et docs/MCP.md.
+CHROME_TELECHARGEMENTS_DIR = Path(os.environ.get('DJANGO_CHROME_TELECHARGEMENTS_DIR', '/chrome/telechargements'))
+CHROME_DEPOT_DIR = Path(os.environ.get('DJANGO_CHROME_DEPOT_DIR', '/chrome/a-deposer'))
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/6.0/ref/settings/#default-auto-field
 

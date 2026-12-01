@@ -1376,6 +1376,7 @@ class McpConnexionTests(McpFixture):
             "operations_attendues", "classer_document",
             "envoyer_quittance", "regler_quittance_automatique", "lister_envois",
             "preparer_point_comptable", "noter_point_comptable",
+            "lister_telechargements_chrome", "importer_telechargements_chrome", "preparer_depot_comptable",
         })
 
     def test_renouvellement_du_jeton(self):
@@ -2410,3 +2411,92 @@ class PointComptableTests(FacturesFixture):
         self.client.post("/app/reglages/", donnees)
         erreur, point = self.outil(self.jeton, "preparer_point_comptable", annee=2026, trimestre=1)
         self.assertEqual(point["comptable"], {"email": "comptable@example.com", "nom": "Cabinet"})
+
+
+
+# ─── Chrome du NAS : téléchargements et fichiers à déposer ───────────────────
+
+class ChromeDuNasTests(FacturesFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.echange = Path(tempfile.mkdtemp())
+        self.telechargements = self.echange / "Downloads"
+        self.depot = self.echange / "a-deposer"
+        self.telechargements.mkdir()
+        self.depot.mkdir()
+        self.reglages_chrome = override_settings(CHROME_TELECHARGEMENTS_DIR=self.telechargements,
+                                                 CHROME_DEPOT_DIR=self.depot)
+        self.reglages_chrome.enable()
+
+    def tearDown(self):
+        self.reglages_chrome.disable()
+        shutil.rmtree(self.echange, ignore_errors=True)
+        super().tearDown()
+
+    def test_lister_et_importer_les_telechargements(self):
+        (self.telechargements / "facture_edf.pdf").write_bytes(pdf_de_facture("EDF"))
+        (self.telechargements / "releve.csv").write_bytes(RELEVE_CSV)
+        (self.telechargements / "en_cours.pdf.crdownload").write_bytes(b"partiel")
+        (self.telechargements / "notes.txt").write_text("x")
+        ancien = self.telechargements / "ancien.pdf"
+        ancien.write_bytes(pdf_de_facture("Ancien"))
+        il_y_a_un_mois = (timezone.now() - timedelta(days=30)).timestamp()
+        os.utime(ancien, (il_y_a_un_mois, il_y_a_un_mois))
+
+        erreur, liste = self.outil(self.jeton, "lister_telechargements_chrome")
+        self.assertFalse(erreur, liste)
+        self.assertEqual(sorted(f["nom"] for f in liste["fichiers"]), ["facture_edf.pdf", "releve.csv"])
+        self.assertIsNone(liste["fichiers"][0]["deja_importe_piece_id"])
+
+        erreur, resultat = self.outil(self.jeton, "importer_telechargements_chrome", noms=["facture_edf.pdf"],
+                                      note="EDF novembre")
+        self.assertFalse(erreur, resultat)
+        piece = PieceRecue.objects.get(pk=resultat["importes"][0]["piece_id"])
+        self.assertEqual((piece.nom_origine, piece.note, piece.statut), ("facture_edf.pdf", "EDF novembre", "A_TRAITER"))
+        self.assertTrue((self.telechargements / "facture_edf.pdf").exists())  # rien n'est retiré de Chrome
+
+        # Déjà reçu : pas de doublon, et la liste le signale
+        erreur, resultat = self.outil(self.jeton, "importer_telechargements_chrome", noms=["facture_edf.pdf"])
+        self.assertTrue(resultat["importes"][0]["deja"])
+        self.assertEqual(PieceRecue.objects.count(), 1)
+        erreur, liste = self.outil(self.jeton, "lister_telechargements_chrome")
+        deja = {f["nom"]: f["deja_importe_piece_id"] for f in liste["fichiers"]}
+        self.assertEqual(deja["facture_edf.pdf"], piece.pk)
+
+        # Impossible de sortir du dossier
+        (self.echange / "secret.pdf").write_bytes(pdf_de_facture("Secret"))
+        for nom in ("../secret.pdf", "/etc/passwd", "absent.pdf", ".."):
+            erreur, message = self.outil(self.jeton, "importer_telechargements_chrome", noms=[nom])
+            self.assertTrue(erreur, nom)
+        erreur, message = self.outil(self.jeton, "importer_telechargements_chrome", noms=["notes.txt"])
+        self.assertIn("format non pris en charge", message)
+
+    def test_preparer_le_depot_du_trimestre(self):
+        piece = self.piece_photo()
+        erreur, resultat = self.outil(
+            self.jeton, "classer_facture", piece_id=piece.pk, immeuble_id=self.immeuble.pk, fournisseur="Plombier",
+            date="2026-02-10", montant=120, libelle="Plombier", destination="charge_fiscale",
+            type_charge_fiscale="TRAVAUX", archiver=False)
+        self.assertFalse(erreur, resultat)
+        (self.depot / "perso").mkdir()  # dossier qui n'est pas à l'application : jamais touché
+        (self.depot / "perso" / "garder.txt").write_text("à garder")
+
+        for _ in range(2):  # refaire remplace la version précédente, sans doublon
+            erreur, depot = self.outil(self.jeton, "preparer_depot_comptable", annee=2026, trimestre=1)
+            self.assertFalse(erreur, depot)
+        self.assertEqual(depot["chemins_pour_le_depot"],
+                         ["/app/a-deposer/2026-T1/2026-02-10 Plombier - 120,00 €.jpg"])
+        self.assertEqual(sorted(p.name for p in (self.depot / "2026-T1").iterdir()),
+                         ["2026-02-10 Plombier - 120,00 €.jpg"])
+        self.assertEqual((self.depot / "2026-T1" / "2026-02-10 Plombier - 120,00 €.jpg").read_bytes(), self.photo)
+        self.assertEqual((self.depot / "perso" / "garder.txt").read_text(), "à garder")
+
+    def test_dossiers_non_branches(self):
+        with override_settings(CHROME_TELECHARGEMENTS_DIR=self.echange / "absent",
+                               CHROME_DEPOT_DIR=self.echange / "absent"):
+            for nom, arguments in (("lister_telechargements_chrome", {}),
+                                   ("preparer_depot_comptable", {"annee": 2026, "trimestre": 1})):
+                erreur, message = self.outil(self.jeton, nom, **arguments)
+                self.assertTrue(erreur)
+                self.assertIn("Chrome du NAS", message)

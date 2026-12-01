@@ -1229,8 +1229,9 @@ def lister_envois(utilisateur, limite=20):
     "le portail du comptable, et un brouillon d'e-mail (objet et texte, sur le modèle habituel de la "
     "personne). Ensuite : montrer le brouillon, l'ajuster avec la personne, puis le créer comme BROUILLON "
     "dans sa boîte Gmail (connecteur Gmail) à l'adresse du comptable ; ne jamais l'envoyer soi-même. "
-    "Une fois que la personne dit l'avoir envoyé : noter_point_comptable. Signaler les factures pas encore "
-    "traitées.",
+    "Pour déposer les justificatifs sur le portail du comptable avec le Chrome du NAS : "
+    "preparer_depot_comptable. Une fois que la personne dit avoir envoyé l'e-mail : noter_point_comptable. "
+    "Signaler les factures pas encore traitées.",
     {"annee": ENTIER, "trimestre": ENTIER}, requis=("annee", "trimestre"), lecture_seule=True,
 )
 def preparer_point_comptable(utilisateur, annee, trimestre):
@@ -1274,3 +1275,67 @@ def noter_point_comptable(utilisateur, annee, trimestre):
         reglages.point_comptable_dernier = valeur
         reglages.save(update_fields=['point_comptable_dernier'])
     return {"dernier_trimestre_envoye": reglages.point_comptable_dernier}
+
+
+
+# --------------------------------------------------------------------------- Chrome du NAS
+
+def _erreur_chrome(fonction, *args):
+    from . import chrome
+    try:
+        return fonction(*args)
+    except chrome.ErreurChrome as e:
+        raise ErreurOutil(str(e))
+
+
+@outil(
+    "lister_telechargements_chrome", "Fichiers téléchargés dans le Chrome du NAS",
+    "Liste les fichiers récents (PDF, images, CSV) du dossier des téléchargements du Chrome du NAS, celui "
+    "que Claude pilote avec le connecteur « Chrome du NAS » : après avoir téléchargé des factures ou un "
+    "relevé sur le site de la banque ou du fournisseur (la personne s'y est connectée elle-même), les "
+    "retrouver ici puis les faire entrer avec importer_telechargements_chrome. deja_importe_piece_id : "
+    "fichier déjà reçu (même contenu).",
+    {"jours": ENTIER}, lecture_seule=True,
+)
+def lister_telechargements_chrome(utilisateur, jours=14):
+    from . import chrome
+    fichiers = _erreur_chrome(chrome.lister_telechargements, max(1, min(jours, 365)))
+    return {"jours": jours, "nombre": len(fichiers), "fichiers": fichiers}
+
+
+@outil(
+    "importer_telechargements_chrome", "Faire entrer des téléchargements dans les factures reçues",
+    "Copie les fichiers choisis (noms exacts de lister_telechargements_chrome) dans la boîte de réception "
+    "de l'application, comme une photo envoyée depuis le téléphone (un fichier déjà reçu n'est pas "
+    "dupliqué). Ensuite : lire_piece puis classer_facture ou, pour un relevé, operations_attendues et "
+    "classer_document. note : remarque gardée avec chaque pièce.",
+    {"noms": {"type": "array", "items": {"type": "string"}}, "note": TEXTE}, requis=("noms",),
+)
+def importer_telechargements_chrome(utilisateur, noms, note=''):
+    from . import chrome
+    if not noms or not all(isinstance(nom, str) for nom in noms):
+        raise ErreurOutil("noms : au moins un nom de fichier (texte).")
+    resultats = _erreur_chrome(chrome.importer, noms[:50], note)
+    return {"importes": resultats,
+            "a_traiter": PieceRecue.objects.filter(statut='A_TRAITER').count()}
+
+
+@outil(
+    "preparer_depot_comptable", "Préparer les fichiers à déposer sur le portail du comptable",
+    "Copie les justificatifs d'un trimestre (les mêmes que le ZIP de preparer_point_comptable : factures, "
+    "documents, avis d'échéance) dans le dossier d'échange avec le Chrome du NAS, et renvoie leurs chemins "
+    "tels que le pont les voit (/app/a-deposer/AAAA-Tn/...). Ensuite, avec le connecteur Chrome du NAS : "
+    "ouvrir le portail du comptable (la personne y est connectée), lancer le dépôt, donner ces chemins à "
+    "l'outil de dépôt de fichiers (browser_file_upload), et laisser la personne vérifier et valider "
+    "l'envoi. Refaire l'appel remplace la version précédente du trimestre.",
+    {"annee": ENTIER, "trimestre": ENTIER}, requis=("annee", "trimestre"),
+)
+def preparer_depot_comptable(utilisateur, annee, trimestre):
+    from . import chrome, comptable
+    try:
+        comptable.bornes(annee, trimestre)
+    except comptable.ErreurComptable as e:
+        raise ErreurOutil(str(e))
+    fichiers = _erreur_chrome(chrome.preparer_depot, annee, trimestre)
+    return {"trimestre": comptable.cle(annee, trimestre), "nombre": len(fichiers), "fichiers": fichiers,
+            "chemins_pour_le_depot": [f["chemin_pont"] for f in fichiers]}

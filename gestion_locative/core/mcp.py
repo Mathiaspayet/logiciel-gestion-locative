@@ -51,6 +51,10 @@ INSTRUCTIONS = (
     "Comptable : « prépare le point TVA du trimestre » = preparer_point_comptable (ZIP des justificatifs à "
     "déposer sur le portail du cabinet + brouillon d'e-mail à créer dans Gmail, jamais envoyé par Claude), "
     "puis noter_point_comptable quand la personne l'a envoyé. "
+    "Chrome du NAS (autre connecteur, la personne s'est connectée elle-même aux sites) : fichiers "
+    "téléchargés → lister_telechargements_chrome puis importer_telechargements_chrome ; dépôt chez le "
+    "comptable → preparer_depot_comptable puis browser_file_upload avec les chemins donnés ; ne jamais "
+    "valider un paiement ni un envoi à la place de la personne. "
     "Annoncer clairement chaque document produit et chaque modification faite."
 )
 
