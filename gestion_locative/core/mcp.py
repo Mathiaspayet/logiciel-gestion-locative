@@ -55,6 +55,9 @@ INSTRUCTIONS = (
     "téléchargés → lister_telechargements_chrome puis importer_telechargements_chrome ; dépôt chez le "
     "comptable → preparer_depot_comptable puis browser_file_upload avec les chemins donnés ; ne jamais "
     "valider un paiement ni un envoi à la place de la personne. "
+    "Toutes les autres fiches (clés de répartition et quote-parts, locaux, baux, tarifications, occupants, "
+    "crédits, dépenses...) : decrire_donnees pour connaître les champs, lister_objets, enregistrer_objet "
+    "(créer ou modifier), supprimer_objet (en deux temps, avec l'accord de la personne). "
     "Annoncer clairement chaque document produit et chaque modification faite."
 )
 

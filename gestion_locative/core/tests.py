@@ -1377,6 +1377,7 @@ class McpConnexionTests(McpFixture):
             "envoyer_quittance", "regler_quittance_automatique", "lister_envois",
             "preparer_point_comptable", "noter_point_comptable",
             "lister_telechargements_chrome", "importer_telechargements_chrome", "preparer_depot_comptable",
+            "decrire_donnees", "lister_objets", "enregistrer_objet", "supprimer_objet",
         })
 
     def test_renouvellement_du_jeton(self):
@@ -2509,3 +2510,118 @@ class ChromeDuNasTests(FacturesFixture):
                 erreur, message = self.outil(self.jeton, nom, **arguments)
                 self.assertTrue(erreur)
                 self.assertIn("Chrome du NAS", message)
+
+
+
+# ─── Connecteur : créer, modifier, supprimer presque tout ────────────────────
+
+class DonneesGeneriquesTests(McpFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.jeton = self.connecter()["access_token"]
+        self.autre = Immeuble.objects.create(nom="Autre", adresse="2 rue B", ville="Lyon", code_postal="69002")
+        self.local_autre = Local.objects.create(immeuble=self.autre, numero_porte="Z", surface_m2=Decimal("20"))
+
+    def appel(self, nom, **arguments):
+        # Appel direct (le paramètre « type » des outils ne gêne pas self.outil, mais on reste homogène)
+        resultat = self.rpc(self.jeton, "tools/call", {"name": nom, "arguments": arguments})["result"]
+        texte = resultat["content"][0]["text"]
+        return resultat["isError"], (texte if resultat["isError"] else json.loads(texte))
+
+    def test_decrire(self):
+        erreur, types = self.appel("decrire_donnees")
+        self.assertFalse(erreur, types)
+        self.assertIn("cle_repartition", {t["type"] for t in types["types"]})
+        erreur, cle = self.appel("decrire_donnees", type="cle_repartition")
+        champs = {c["nom"]: c for c in cle["champs"]}
+        self.assertEqual(champs["immeuble"]["type"], "référence")
+        self.assertEqual(champs["immeuble"]["vers"], "immeuble")
+        self.assertIn("TANTIEMES", champs["mode_repartition"]["choix"])
+
+    def test_cle_de_repartition_et_quote_parts(self):
+        erreur, cle = self.appel("enregistrer_objet", type="cle_repartition",
+                                 valeurs={"immeuble": self.immeuble.pk, "nom": "Eau froide",
+                                          "mode_repartition": "TANTIEMES"})
+        self.assertFalse(erreur, cle)
+        cle_id = cle["fiche"]["id"]
+        erreur, part = self.appel("enregistrer_objet", type="quote_part",
+                                  valeurs={"cle": cle_id, "local": self.local.pk, "valeur": 120.5})
+        self.assertFalse(erreur, part)
+        self.assertEqual(QuotePart.objects.get(pk=part["fiche"]["id"]).valeur, Decimal("120.50"))
+        # Un local d'un autre immeuble est refusé
+        erreur, message = self.appel("enregistrer_objet", type="quote_part",
+                                     valeurs={"cle": cle_id, "local": self.local_autre.pk, "valeur": 10})
+        self.assertTrue(erreur)
+        self.assertIn("Rien n'a été enregistré", message)
+        erreur, liste = self.appel("lister_objets", type="quote_part", filtres={"cle": cle_id})
+        self.assertEqual(liste["nombre"], 1)
+        # Champ inconnu, type inconnu, filtre inconnu
+        for nom, arguments in (("enregistrer_objet", {"type": "local", "valeurs": {"couleur": "bleu"}}),
+                               ("lister_objets", {"type": "inexistant"}),
+                               ("lister_objets", {"type": "local", "filtres": {"couleur": "bleu"}})):
+            erreur, message = self.appel(nom, **arguments)
+            self.assertTrue(erreur, message)
+
+    def test_modification_partielle_et_parent_fixe(self):
+        erreur, resultat = self.appel("enregistrer_objet", type="local", id=self.local.pk,
+                                      valeurs={"surface_m2": 52.3})
+        self.assertFalse(erreur, resultat)
+        self.local.refresh_from_db()
+        self.assertEqual((self.local.surface_m2, self.local.numero_porte, self.local.immeuble),
+                         (Decimal("52.30"), "1", self.immeuble))
+        self.assertEqual(resultat["champs_modifies"], ["surface_m2"])
+        erreur, message = self.appel("enregistrer_objet", type="local", id=self.local.pk,
+                                     valeurs={"immeuble": self.autre.pk})
+        self.assertTrue(erreur)
+        self.assertIn("ne se change pas", message)
+
+    def test_tarifications_sans_chevauchement(self):
+        tarif = self.bail.tarifications.get()
+        nouveau_debut = self.aujourd_hui.replace(day=1)
+        valeurs = {"bail": self.bail.pk, "date_debut": nouveau_debut.isoformat(), "loyer_hc": 630,
+                   "charges": 50, "taxes": 0, "reason": "Révision IRL"}
+        erreur, message = self.appel("enregistrer_objet", type="tarification", valeurs=valeurs)
+        self.assertTrue(erreur)
+        self.assertIn("Chevauchement", message)
+        # On ferme l'ancienne tarification la veille, puis on crée la nouvelle
+        erreur, resultat = self.appel("enregistrer_objet", type="tarification", id=tarif.pk,
+                                      valeurs={"date_fin": (nouveau_debut - timedelta(days=1)).isoformat()})
+        self.assertFalse(erreur, resultat)
+        erreur, resultat = self.appel("enregistrer_objet", type="tarification", valeurs=valeurs)
+        self.assertFalse(erreur, resultat)
+        self.assertEqual(self.bail.get_tarification_at(self.aujourd_hui).loyer_hc, Decimal("630"))
+
+    def test_credit_et_echeancier(self):
+        erreur, credit = self.appel("enregistrer_objet", type="credit", valeurs={
+            "immeuble": self.immeuble.pk, "nom_banque": "Banque", "capital_emprunte": 100000,
+            "taux_interet": 2, "duree_mois": 120, "date_debut": "2024-01-01", "type_credit": "AMORTISSABLE",
+            "assurance_mensuelle": 0})
+        self.assertFalse(erreur, credit)
+        credit_id = credit["fiche"]["id"]
+        self.assertIn("120 échéances", credit["remarque"])
+        echeance = EcheanceCredit.objects.filter(credit_id=credit_id).order_by("numero_echeance").first()
+        erreur, resultat = self.appel("enregistrer_objet", type="echeance_credit", id=echeance.pk,
+                                      valeurs={"payee": True, "date_paiement": "2024-02-01"})
+        self.assertFalse(erreur, resultat)
+        # Taux modifié : échéancier recalculé, l'échéance payée est conservée
+        erreur, resultat = self.appel("enregistrer_objet", type="credit", id=credit_id, valeurs={"taux_interet": 1.5})
+        self.assertIn("recalculé", resultat["remarque"])
+        erreur, liste = self.appel("lister_objets", type="echeance_credit",
+                                   filtres={"credit": credit_id, "payee": True})
+        self.assertEqual((liste["nombre"], liste["fiches"][0]["numero_echeance"]), (1, 1))
+        erreur, message = self.appel("enregistrer_objet", type="echeance_credit", valeurs={"payee": True})
+        self.assertTrue(erreur)
+
+    def test_suppression_en_deux_temps(self):
+        erreur, apercu = self.appel("supprimer_objet", type="bail", id=self.bail.pk)
+        self.assertFalse(erreur, apercu)
+        self.assertFalse(apercu["supprime"])
+        self.assertTrue(any("tarification" in nom.lower() for nom in apercu["supprimerait_aussi"]))
+        self.assertTrue(Bail.objects.filter(pk=self.bail.pk).exists())
+        erreur, resultat = self.appel("supprimer_objet", type="bail", id=self.bail.pk, confirmer=True)
+        self.assertTrue(resultat["supprime"])
+        self.assertFalse(Bail.objects.filter(pk=self.bail.pk).exists())
+        self.assertFalse(BailTarification.objects.filter(bail_id=self.bail.pk).exists())
+        erreur, message = self.appel("supprimer_objet", type="echeance_credit", id=1, confirmer=True)
+        self.assertTrue(erreur)

@@ -1,5 +1,19 @@
 # Changelog - Gestion Locative
 
+## [2026-12-01] - Le connecteur peut agir sur presque toutes les fiches
+
+- `core/mcp_donnees.py` : registre de 18 types de fiches (propriétaire,
+  immeuble, local, bail, tarification, occupant, clé de répartition,
+  quote-part, dépense, consommation, ajustement, régularisation, crédit,
+  échéance de crédit, estimation, charge fiscale, amortissement, vacance),
+  chacun relié au formulaire de l'interface : mêmes champs, mêmes contrôles.
+- Outils `decrire_donnees`, `lister_objets`, `enregistrer_objet` (création, ou
+  modification des seuls champs donnés ; parent fixe ; échéancier d'un crédit
+  recalculé comme dans l'interface) et `supprimer_objet` (aperçu de tout ce
+  qui disparaîtrait, puis suppression seulement avec confirmer=true ;
+  justificatif effacé seulement s'il ne sert plus).
+- 6 tests (132 au total), vérifiés aussi à plusieurs dates simulées.
+
 ## [2026-12-01] - Correctif : alerte d'e-mail non envoyé
 
 - Une quittance non envoyée n'est plus signalée dès qu'une quittance de la même
