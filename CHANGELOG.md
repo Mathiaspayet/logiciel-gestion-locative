@@ -1,5 +1,13 @@
 # Changelog - Gestion Locative
 
+## [2026-12-01] - Correctif : alerte d'e-mail non envoyé
+
+- Une quittance non envoyée n'est plus signalée dès qu'une quittance de la même
+  période est bien partie, quel que soit l'ordre des essais (avant : seulement
+  une réussite postérieure à l'échec).
+- Tests rendus indépendants du jour où ils tournent (vérifiés à 9 dates
+  simulées : débuts de mois et de trimestre, 31 décembre, 29 février...).
+
 ## [2026-11-30] - Chrome du NAS : téléchargements et dépôt chez le comptable
 
 - `core/chrome.py` : échange de fichiers avec le Chrome du NAS (projet

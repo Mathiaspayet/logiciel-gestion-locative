@@ -2218,9 +2218,11 @@ class EmailsTests(McpFixture):
         refus = smtplib.SMTPAuthenticationError(535, b"refus")
 
         def tour_a(decalage):
+            # Le journal note l'heure réelle : on ramène les essais de ce tour à
+            # l'heure simulée (que le test tourne avant ou après le jour prévu).
+            dernier = EnvoiEmail.objects.order_by('-pk').values_list('pk', flat=True).first() or 0
             envois.tour(self.prefs, self.moment(decalage))
-            # Le journal note l'heure réelle : on la ramène à l'heure simulée.
-            EnvoiEmail.objects.filter(cree_le__gt=self.moment(decalage)).update(cree_le=self.moment(decalage))
+            EnvoiEmail.objects.filter(pk__gt=dernier).update(cree_le=self.moment(decalage))
 
         with mock.patch("django.core.mail.EmailMessage.send", side_effect=refus):
             envois.tour(self.prefs, self.moment(datetime.timedelta(minutes=1)))
@@ -2357,7 +2359,9 @@ class PointComptableTests(FacturesFixture):
         tva = point["loyers_soumis_tva"]
         self.assertEqual(len(tva), 1)  # le trimestre de loyer qui commence en janvier
         self.assertEqual((tva[0]["du"], tva[0]["au"]), ("2026-01-01", "2026-03-31"))
-        self.assertEqual(point["nouveaux_loyers"][0]["loyer_hc"], "3100.00")
+        # (le bail d'exemple de McpFixture peut aussi commencer dans ce trimestre, selon le jour du test)
+        nouveau = [n for n in point["nouveaux_loyers"] if n["bail_id"] == self.bail_tva.pk]
+        self.assertEqual(nouveau[0]["loyer_hc"], "3100.00")
         self.assertIsNone(point["comptable"])
         self.assertIn("Adresse du comptable", point["remarque_comptable"])
 
@@ -2439,6 +2443,11 @@ class ChromeDuNasTests(FacturesFixture):
         (self.telechargements / "releve.csv").write_bytes(RELEVE_CSV)
         (self.telechargements / "en_cours.pdf.crdownload").write_bytes(b"partiel")
         (self.telechargements / "notes.txt").write_text("x")
+        # Dates des fichiers fixées par rapport à l'heure de l'application (et
+        # non celle du disque), pour que le test marche quel que soit le jour.
+        maintenant = timezone.now().timestamp()
+        for fichier in self.telechargements.iterdir():
+            os.utime(fichier, (maintenant, maintenant))
         ancien = self.telechargements / "ancien.pdf"
         ancien.write_bytes(pdf_de_facture("Ancien"))
         il_y_a_un_mois = (timezone.now() - timedelta(days=30)).timestamp()
