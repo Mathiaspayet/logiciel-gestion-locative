@@ -447,9 +447,15 @@ def lister_alertes(utilisateur):
             "Des quittances automatiques sont cochées mais l'envoi d'e-mails n'est pas réglé (page Réglages).")})
     depuis = timezone.now() - datetime.timedelta(days=7)
     for envoi in EnvoiEmail.objects.select_related('bail__local__immeuble').filter(reussi=False, cree_le__gte=depuis):
-        rattrape = envoi.bail_id and EnvoiEmail.objects.filter(
-            type_envoi=envoi.type_envoi, bail=envoi.bail, periode=envoi.periode, reussi=True,
-            cree_le__gt=envoi.cree_le).exists()
+        # Échec « rattrapé » : la quittance de cette période est bien partie
+        # (quel que soit l'ordre des essais), ou, pour un autre e-mail, un
+        # envoi du même type a réussi depuis.
+        if envoi.bail_id:
+            rattrape = EnvoiEmail.objects.filter(
+                type_envoi=envoi.type_envoi, bail=envoi.bail, periode=envoi.periode, reussi=True).exists()
+        else:
+            rattrape = EnvoiEmail.objects.filter(
+                type_envoi=envoi.type_envoi, reussi=True, cree_le__gt=envoi.cree_le).exists()
         if not rattrape:
             alertes.append({"type": "email", "message": (
                 f"E-mail non envoyé le {timezone.localtime(envoi.cree_le):%d/%m/%Y %H:%M} "
