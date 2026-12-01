@@ -1,5 +1,17 @@
 # Changelog - Gestion Locative
 
+## [2026-12-01] - Correctif : provisions sur taxes dans la régularisation
+
+- La régularisation ne déduisait que les provisions « charges » et oubliait
+  les provisions « taxes » de la tarification (acompte de taxe foncière, TEOM),
+  alors que la taxe foncière fait partie des dépenses réelles : le locataire
+  l'aurait payée deux fois.
+- Les deux provisions sont maintenant déduites, sur deux lignes du décompte ;
+  l'annexe rappelle de vérifier que les taxes de la période sont bien
+  enregistrées en dépenses. Le résumé du connecteur donne le détail
+  (`dont_provisions_charges`, `dont_provisions_taxes`).
+- 1 test (137 au total).
+
 ## [2026-12-01] - Onglet « Charges » de l'immeuble
 
 - Nouvel onglet Charges sur la fiche d'un immeuble : toutes les dépenses d'une

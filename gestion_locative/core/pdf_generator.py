@@ -359,10 +359,17 @@ class PDFGenerator:
         if isinstance(date_fin, str):
             date_fin = datetime.strptime(date_fin, '%Y-%m-%d').date()
 
-        # Calculs via BailCalculator
-        total_provisions, details_provisions = BailCalculator.calculer_provisions_mensuelles(
+        # Provisions versées (calculées par BailCalculator) : sur charges ET sur
+        # taxes (taxe foncière, TEOM... refacturées) ; les dépenses réelles
+        # comprennent ces taxes, les acomptes versés pour elles doivent donc
+        # aussi être déduits.
+        provisions_charges, details_provisions = BailCalculator.calculer_provisions_mensuelles(
             self.bail, date_debut, date_fin
         )
+        provisions_taxes, details_taxes = BailCalculator.calculer_provisions_mensuelles(
+            self.bail, date_debut, date_fin, champ='taxes'
+        )
+        total_provisions = provisions_charges + provisions_taxes
 
         # Calcul de la durée et présence
         nb_jours_periode = (date_fin - date_debut).days + 1
@@ -582,16 +589,34 @@ class PDFGenerator:
 
         # BILAN
         y -= 0.8*cm
-        y = self._check_and_new_page(y, min_height=4*cm)
+        y = self._check_and_new_page(y, min_height=6*cm)
 
         self.p.setFont("Helvetica-Bold", 11)
         self.p.drawString(10*cm, y, f"TOTAL DÉPENSES RÉELLES : {format_euro(total_part_locataire)}")
 
         # Provisions (calculées par BailCalculator)
         details_calculs.append("")
+        details_calculs.append("--- PROVISIONS SUR CHARGES ---")
         details_calculs.extend(details_provisions)
+        if provisions_taxes:
+            details_calculs.append("")
+            details_calculs.append("--- PROVISIONS SUR TAXES ---")
+            details_calculs.extend(details_taxes)
+            details_calculs.append(
+                "  > À vérifier : les taxes refacturées de la période (taxe foncière, TEOM...)"
+            )
+            details_calculs.append(
+                "    doivent figurer dans les dépenses ci-dessus, sinon le locataire est remboursé à tort."
+            )
 
         y -= 1*cm
+        if provisions_taxes:
+            self.p.setFont("Helvetica", 10)
+            self.p.drawString(10*cm, y, f"Provisions sur charges : -{format_euro(provisions_charges)}")
+            y -= 0.6*cm
+            self.p.drawString(10*cm, y, f"Provisions sur taxes : -{format_euro(provisions_taxes)}")
+            y -= 0.8*cm
+            self.p.setFont("Helvetica-Bold", 11)
         self.p.drawString(10*cm, y, f"PROVISIONS VERSÉES : -{format_euro(total_provisions)}")
 
         solde = total_part_locataire - total_provisions
@@ -599,6 +624,8 @@ class PDFGenerator:
         self.resultat_regularisation = {
             'total_reel': total_part_locataire.quantize(CENTIME, rounding=ROUND_HALF_UP),
             'provisions': total_provisions.quantize(CENTIME, rounding=ROUND_HALF_UP),
+            'provisions_charges': provisions_charges.quantize(CENTIME, rounding=ROUND_HALF_UP),
+            'provisions_taxes': provisions_taxes.quantize(CENTIME, rounding=ROUND_HALF_UP),
             'solde': solde.quantize(CENTIME, rounding=ROUND_HALF_UP),
         }
         y -= 1.5*cm
