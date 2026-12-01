@@ -104,6 +104,31 @@ class ProvisionsMensuellesTests(BaseFixture):
         self.assertIsInstance(total, Decimal)
         self.assertEqual(total, Decimal("100.00"))
 
+    def test_bail_trimestriel_compte_une_fois_par_trimestre(self):
+        """Bail trimestriel : les charges de la tarification sont celles d'un trimestre (pas d'un mois)."""
+        bail = Bail.objects.create(local=self.local, date_debut=date(2024, 1, 1), frequence_paiement="TRIMESTRIEL")
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 1, 1),
+            loyer_hc=Decimal("3000"), charges=Decimal("300"),
+        )
+        total, details = BailCalculator.calculer_provisions_mensuelles(bail, date(2024, 1, 1), date(2024, 12, 31))
+        self.assertEqual(total, Decimal("1200"))  # 4 trimestres, et non 12 fois 300
+        self.assertEqual(len(details), 4)
+        self.assertTrue(details[0].startswith("Trimestre 01/2024-03/2024 : Trimestre complet"))
+
+    def test_bail_trimestriel_entre_en_cours_de_trimestre(self):
+        """Trimestres comptés depuis le mois d'entrée ; trimestre à cheval sur deux années au prorata."""
+        bail = Bail.objects.create(local=self.local, date_debut=date(2024, 2, 15), frequence_paiement="TRIMESTRIEL")
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 2, 15),
+            loyer_hc=Decimal("3000"), charges=Decimal("300"),
+        )
+        total, _ = BailCalculator.calculer_provisions_mensuelles(bail, date(2024, 1, 1), date(2024, 12, 31))
+        # Fév.-avr. (90 j) : 76 jours ; mai-juil. et août-oct. complets ; nov.-janv. (92 j) : 61 jours en 2024
+        attendu = ((Decimal("300") * 76 / 90).quantize(Decimal("0.01")) + Decimal("600")
+                   + (Decimal("300") * 61 / 92).quantize(Decimal("0.01")))
+        self.assertEqual(total, attendu)
+
     def test_mois_complet_hors_periode_de_bail(self):
         """Un bail termine ne genere pas de provisions apres sa date de fin."""
         bail = Bail.objects.create(
@@ -512,7 +537,7 @@ class ToutesLesPagesTests(TestCase):
             f'/app/tarifications/{self.bail.tarifications.first().pk}/modifier/',
         ]
         urls += [f'/app/immeubles/{i}/tab/{t}/'
-                 for t in ('general', 'locaux', 'finances', 'estimations', 'consommations')]
+                 for t in ('general', 'locaux', 'charges', 'finances', 'estimations', 'consommations')]
         urls += [f'/app/baux/{b}/tab/{t}/'
                  for t in ('info', 'occupants', 'regularisations', 'documents')]
         return urls
@@ -1062,6 +1087,75 @@ class ChargesFiscalesTests(ConnecteFixture):
         self.assertFalse(ChargeFiscale.objects.exists())
 
 
+class OngletChargesTests(ConnecteFixture):
+    """Onglet Charges de l'immeuble : liste des dépenses d'une année et part de chaque local."""
+
+    def setUp(self):
+        super().setUp()
+        self.local2 = Local.objects.create(immeuble=self.immeuble, numero_porte="2", surface_m2=Decimal("30"))
+        self.cle = CleRepartition.objects.create(immeuble=self.immeuble, nom="Charges generales")
+        QuotePart.objects.create(cle=self.cle, local=self.local, valeur=Decimal("600"))
+        QuotePart.objects.create(cle=self.cle, local=self.local2, valeur=Decimal("400"))
+        eau = CleRepartition.objects.create(immeuble=self.immeuble, nom="Eau", mode_repartition='CONSOMMATION',
+                                            prix_unitaire=Decimal("4.5"))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.cle, date=date(2025, 3, 10),
+                               libelle="Menage parties communes", montant=Decimal("1000"))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=eau, date=date(2025, 6, 1),
+                               libelle="Facture eau", montant=Decimal("300"))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=None, date=date(2025, 7, 1),
+                               libelle="Serrurier", montant=Decimal("120"))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.cle, date=date(2024, 12, 31),
+                               libelle="Ancienne facture", montant=Decimal("999"))
+        Consommation.objects.create(local=self.local2, cle_repartition=eau, date_releve=date(2025, 12, 1),
+                                    index_debut=Decimal("100"), index_fin=Decimal("120"))
+
+    def test_calcul_de_l_annee(self):
+        from core.charges import annees_disponibles, charges_de_l_annee
+
+        resultat = charges_de_l_annee(self.immeuble, 2025)
+        self.assertEqual(len(resultat['lignes']), 3)  # la facture de 2024 n'y est pas
+        self.assertEqual(resultat['total'], Decimal("1420"))
+        self.assertEqual(resultat['total_reparti'], Decimal("1000"))
+        self.assertEqual(resultat['total_non_reparti'], Decimal("420"))  # eau (au compteur) + sans clé
+        parts = {l['local'].numero_porte: l for l in resultat['par_local']}
+        self.assertEqual(parts["1"]['total'], Decimal("600.00"))
+        self.assertEqual(parts["2"]['depenses'], Decimal("400.00"))
+        self.assertEqual(parts["2"]['consommations'], Decimal("90.00"))  # 20 m3 x 4,50
+        self.assertEqual(parts["2"]['total'], Decimal("490.00"))
+
+        resultat = charges_de_l_annee(self.immeuble, 2025, self.local2)
+        self.assertEqual([l['part_local'] for l in resultat['lignes']], [None, None, Decimal("400.00")])
+        self.assertEqual(resultat['part_local']['total'], Decimal("490.00"))
+        self.assertEqual(annees_disponibles(self.immeuble, date(2026, 5, 1)), [2026, 2025, 2024])
+
+    def test_onglet_avec_filtres(self):
+        url = f'/app/immeubles/{self.immeuble.pk}/tab/charges/'
+        html = self.client.get(url + '?annee=2025').content.decode()
+        self.assertIn('Menage parties communes', html)
+        self.assertNotIn('Ancienne facture', html)
+        self.assertIn('Charges generales', html)  # les clés de répartition sont dans cet onglet
+        self.assertIn('data-adresse="?tab=charges&amp;annee=2025"', html)
+
+        html = self.client.get(url + f'?annee=2025&local={self.local2.pk}').content.decode()
+        self.assertIn('Part de la porte 2', html)
+        self.assertIn('490,00', html)
+
+        # Filtres invalides : année en cours, tout l'immeuble (pas d'erreur)
+        reponse = self.client.get(url + '?annee=abc&local=99999')
+        self.assertEqual(reponse.status_code, 200)
+        self.assertNotIn('Part de la porte', reponse.content.decode())
+
+        # La page de l'immeuble transmet les filtres de l'adresse à l'onglet
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/?tab=charges&annee=2025&local={self.local2.pk}'
+                               ).content.decode()
+        self.assertIn(f'tab/charges/?annee=2025&amp;local={self.local2.pk}', html)
+
+        # Lien depuis la fiche du bail
+        bail = Bail.objects.create(local=self.local2, date_debut=date(2025, 1, 1))
+        html = self.client.get(f'/app/baux/{bail.pk}/').content.decode()
+        self.assertIn(f'?tab=charges&amp;local={self.local2.pk}', html)
+
+
 class AmortissementsEtVacancesTests(ConnecteFixture):
 
     def test_amortissement(self):
@@ -1378,6 +1472,7 @@ class McpConnexionTests(McpFixture):
             "preparer_point_comptable", "noter_point_comptable",
             "lister_telechargements_chrome", "importer_telechargements_chrome", "preparer_depot_comptable",
             "decrire_donnees", "lister_objets", "enregistrer_objet", "supprimer_objet",
+            "lire_charges",
         })
 
     def test_renouvellement_du_jeton(self):
@@ -1459,6 +1554,18 @@ class McpOutilsTests(McpFixture):
 
         erreur, finances = self.outil(self.jeton, "lire_finances", immeuble_id=self.immeuble.pk)
         self.assertIn("resultat_foncier", finances["bilan_fiscal"])
+
+        cle = CleRepartition.objects.create(immeuble=self.immeuble, nom="Generales")
+        QuotePart.objects.create(cle=cle, local=self.local, valeur=Decimal("100"))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=cle, date=date(2025, 5, 1),
+                               libelle="Menage", montant=Decimal("250"))
+        erreur, charges = self.outil(self.jeton, "lire_charges", immeuble_id=self.immeuble.pk, annee=2025,
+                                     local_id=self.local.pk)
+        self.assertFalse(erreur, charges)
+        self.assertEqual((charges["total_depenses"], charges["local"]["total"]), ("250.00", "250.00"))
+        self.assertEqual(charges["depenses"][0]["part_du_local"], "250.00")
+        erreur, message = self.outil(self.jeton, "lire_charges", immeuble_id=self.immeuble.pk, local_id=9999)
+        self.assertTrue(erreur)
 
         erreur, message = self.outil(self.jeton, "lire_bail", bail_id=9999)
         self.assertTrue(erreur)
@@ -1908,7 +2015,7 @@ class FacturesTests(FacturesFixture):
                          (1, 2, date(2026, 12, 15)))
 
         # Le justificatif s'affiche dans la fiche de l'immeuble et s'ouvre
-        reponse = self.client.get(f"/app/immeubles/{self.immeuble.pk}/tab/finances/")
+        reponse = self.client.get(f"/app/immeubles/{self.immeuble.pk}/tab/charges/?annee={depense.date.year}")
         self.assertContains(reponse, depense.justificatif.url)
         self.assertEqual((self.media / depense.justificatif.name).read_bytes(), self.photo)
 

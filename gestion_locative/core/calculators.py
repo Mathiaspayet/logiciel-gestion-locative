@@ -17,11 +17,15 @@ class BailCalculator:
     @staticmethod
     def calculer_provisions_mensuelles(bail, date_debut, date_fin):
         """
-        Calcule les provisions de charges mois par mois avec tarifs historiques.
+        Calcule les provisions de charges versées sur une période, avec les tarifs historiques.
 
-        Chaque mois est découpé en segments de tarification : un bail qui démarre
-        le 15, ou une révision qui prend effet en cours de mois, sont facturés au
-        prorata des jours réellement couverts par chaque tarif.
+        Le calcul suit les périodes de paiement du bail, comme les quittances : le
+        montant « charges » d'une tarification est celui d'une période complète,
+        c'est-à-dire d'un mois pour un bail mensuel et d'un TRIMESTRE pour un bail
+        trimestriel (trimestres comptés depuis le mois d'entrée). Une période
+        coupée (entrée, sortie, révision en cours de période, ou trimestre à
+        cheval sur deux années de régularisation) est comptée au prorata des
+        jours couverts.
 
         Args:
             bail: Instance de Bail
@@ -37,6 +41,8 @@ class BailCalculator:
 
         total_provisions = Decimal('0')
         details = []
+        trimestriel = bail.frequence_paiement == 'TRIMESTRIEL'
+        pas = relativedelta(months=3 if trimestriel else 1)
 
         logger.info(f"Calcul provisions pour {bail} du {date_debut} au {date_fin}")
 
@@ -48,20 +54,24 @@ class BailCalculator:
             logger.warning(f"Période invalide pour {bail}: start > end")
             return Decimal('0'), ["Aucune période de présence"]
 
-        # Parcourir mois par mois
-        curr = date(start_date.year, start_date.month, 1)
+        # Périodes de paiement : mois, ou trimestres comptés depuis le mois d'entrée.
+        curr = date(bail.date_debut.year, bail.date_debut.month, 1)
 
         while curr <= end_date:
-            # Fin du mois
-            nb_jours_mois = calendar.monthrange(curr.year, curr.month)[1]
-            month_end = date(curr.year, curr.month, nb_jours_mois)
+            fin_periode = curr + pas - timedelta(days=1)
+            nb_jours_periode = (fin_periode - curr).days + 1
 
             # Intersection avec occupation
             p_start = max(curr, start_date)
-            p_end = min(month_end, end_date)
+            p_end = min(fin_periode, end_date)
 
             if p_start <= p_end:
-                mois_libelle = curr.strftime('%m/%Y')
+                if trimestriel:
+                    libelle = f"Trimestre {curr.strftime('%m/%Y')}-{fin_periode.strftime('%m/%Y')}"
+                    complet = "Trimestre complet"
+                else:
+                    libelle = curr.strftime('%m/%Y')
+                    complet = "Mois complet"
                 jours_couverts = 0
 
                 for tarif in bail.get_tarifications_for_period(p_start, p_end):
@@ -74,18 +84,18 @@ class BailCalculator:
                     nb_jours_segment = (seg_end - seg_start).days + 1
                     jours_couverts += nb_jours_segment
 
-                    if nb_jours_segment == nb_jours_mois:
+                    if nb_jours_segment == nb_jours_periode:
                         montant_segment = tarif.charges
                         detail = (
-                            f"{mois_libelle} : Mois complet ({tarif.charges}€) "
+                            f"{libelle} : {complet} ({tarif.charges}€) "
                             f"-> {montant_segment:.2f}€"
                         )
                     else:
                         montant_segment = (
-                            tarif.charges * Decimal(nb_jours_segment) / Decimal(nb_jours_mois)
+                            tarif.charges * Decimal(nb_jours_segment) / Decimal(nb_jours_periode)
                         ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
                         detail = (
-                            f"{mois_libelle} : Partiel {nb_jours_segment}/{nb_jours_mois}j "
+                            f"{libelle} : Partiel {nb_jours_segment}/{nb_jours_periode}j "
                             f"du {seg_start.strftime('%d/%m')} au {seg_end.strftime('%d/%m')} "
                             f"({tarif.charges}€) -> {montant_segment:.2f}€"
                         )
@@ -96,25 +106,19 @@ class BailCalculator:
 
                 nb_jours_presence = (p_end - p_start).days + 1
                 if jours_couverts == 0:
-                    # Aucune tarification ne couvre ce mois de présence : le décompte
-                    # serait faux, on refuse de le produire.
+                    # Aucune tarification ne couvre cette période de présence : le
+                    # décompte serait faux, on refuse de le produire.
                     raise TarificationNotFoundError(p_start, bail)
                 if jours_couverts < nb_jours_presence:
                     manquants = nb_jours_presence - jours_couverts
                     avertissement = (
-                        f"{mois_libelle} : ATTENTION, {manquants} jour(s) de présence "
+                        f"{libelle} : ATTENTION, {manquants} jour(s) de présence "
                         f"sans tarification, non facturés."
                     )
                     details.append(avertissement)
                     logger.warning(f"{bail} - {avertissement}")
 
-            # Mois suivant
-            next_month = curr.month + 1
-            next_year = curr.year
-            if next_month > 12:
-                next_month = 1
-                next_year += 1
-            curr = date(next_year, next_month, 1)
+            curr += pas
 
         logger.info(f"Total provisions calculées: {total_provisions:.2f}€")
         return total_provisions, details

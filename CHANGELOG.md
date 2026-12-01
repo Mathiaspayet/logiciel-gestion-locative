@@ -1,5 +1,33 @@
 # Changelog - Gestion Locative
 
+## [2026-12-01] - Onglet « Charges » de l'immeuble
+
+- Nouvel onglet Charges sur la fiche d'un immeuble : toutes les dépenses d'une
+  année (choix de l'année), totaux par clé de répartition, montant non réparti
+  (sans clé, ou clé sans quote-part), part de chaque local (quote-parts +
+  relevés de compteurs au prix unitaire) ; filtre par local, avec la part du
+  local sur chaque dépense. Les clés de répartition y sont aussi (avant :
+  onglet Finances, qui ne montrait que les 20 dernières dépenses).
+- Liens « Charges » sur chaque local (onglet Locaux) et « Charges du local »
+  sur la fiche d'un bail.
+- L'onglet ouvert (et, pour Charges, l'année et le local) est noté dans
+  l'adresse : après un ajout ou une modification, la page revient au même
+  endroit.
+- `core/charges.py` (calcul) et outil du connecteur `lire_charges`.
+- Téléphone : le titre de page se raccourcit au lieu d'élargir la page.
+
+## [2026-12-01] - Correctif : provisions de charges d'un bail trimestriel
+
+- Le décompte de régularisation comptait les charges d'un bail trimestriel
+  chaque mois (12 fois par an au lieu de 4) : le montant « charges » d'une
+  tarification trimestrielle est celui d'un trimestre, comme sur les quittances.
+- Le calcul suit maintenant les périodes de paiement (trimestres comptés depuis
+  le mois d'entrée) ; une période coupée (entrée, sortie, révision, trimestre à
+  cheval sur deux années) est comptée au prorata des jours. Baux mensuels :
+  aucun changement.
+- 2 tests (134 au total). Les régularisations trimestrielles déjà enregistrées
+  avec l'ancien calcul sont à refaire.
+
 ## [2026-12-01] - Le connecteur peut agir sur presque toutes les fiches
 
 - `core/mcp_donnees.py` : registre de 18 types de fiches (propriétaire,

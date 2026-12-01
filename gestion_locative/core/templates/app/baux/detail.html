@@ -35,6 +35,8 @@
     <div class="bg-white rounded-lg border border-gray-200 p-4">
         <p class="text-xs text-gray-500 mb-1">Charges</p>
         <p class="text-lg font-bold text-gray-900">{% if tarif %}{{ tarif.charges|euro }}{% else %}-{% endif %}</p>
+        <a href="{% url 'app_immeuble_detail' pk=bail.local.immeuble.pk %}?tab=charges&amp;local={{ bail.local.pk }}"
+           class="text-xs text-blue-600 hover:text-blue-800">Charges du local &rarr;</a>
     </div>
     <div class="bg-white rounded-lg border border-gray-200 p-4">
         <p class="text-xs text-gray-500 mb-1">Total TTC</p>

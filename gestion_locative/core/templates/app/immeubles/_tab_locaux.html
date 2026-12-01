@@ -49,6 +49,7 @@
                 <a href="{% url 'app_bail_detail' pk=data.autre_bail.pk %}" class="text-sm text-blue-600 hover:text-blue-800">{{ data.autre_bail_libelle }}</a>
                 {% endif %}
                 {% endif %}
+                <a href="?tab=charges&amp;local={{ data.local.pk }}" class="text-sm text-blue-600 hover:text-blue-800">Charges</a>
                 <button hx-get="{% url 'app_local_edit' pk=data.local.pk %}"
                         hx-target="#modal-content" hx-swap="innerHTML"
                         class="text-sm text-gray-400 hover:text-gray-600">Modifier</button>
@@ -103,6 +104,7 @@
                         <a href="{% url 'app_bail_detail' pk=data.autre_bail.pk %}" class="text-sm text-blue-600 hover:text-blue-800 mr-2">{{ data.autre_bail_libelle }}</a>
                         {% endif %}
                         {% endif %}
+                        <a href="?tab=charges&amp;local={{ data.local.pk }}" class="text-sm text-blue-600 hover:text-blue-800 mr-2">Charges</a>
                         <button hx-get="{% url 'app_local_edit' pk=data.local.pk %}"
                                 hx-target="#modal-content" hx-swap="innerHTML"
                                 class="text-sm text-gray-400 hover:text-gray-600 mr-1">Modifier</button>
