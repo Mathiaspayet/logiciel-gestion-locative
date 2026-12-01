@@ -57,6 +57,7 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 | `lire_immeuble` | un immeuble : indicateurs, tous les baux, crédits, clés de répartition |
 | `lire_bail` | un bail : occupants (e-mail, téléphone), tarifications, régularisations |
 | `lire_finances` | dépenses, charges fiscales et bilan fiscal d'une année |
+| `lire_charges` | charges d'une année : totaux par clé, non réparti, part de chaque local (comme l'onglet Charges) |
 | `lister_alertes` | tarifs manquants, révisions possibles, locataires sans e-mail… |
 | `preparer_document` | quittance, avis d'échéance, régularisation, courrier de révision (PDF) |
 | `explorer_archives` | parcourir les dossiers des archives du NAS (lecture seule) |

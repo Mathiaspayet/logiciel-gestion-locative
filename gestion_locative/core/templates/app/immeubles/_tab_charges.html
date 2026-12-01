@@ -1,0 +1,235 @@
+{% load app_filters %}
+
+<div class="p-5 space-y-6" data-adresse="{{ adresse_onglet }}">
+    <!-- Filtres : année et local -->
+    <form id="filtres-charges" class="flex flex-wrap items-end gap-3"
+          hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='charges' %}"
+          hx-target="#tab-content" hx-swap="innerHTML" hx-trigger="change">
+        <label class="text-sm text-gray-600">Année
+            <select name="annee" class="mt-1 block rounded-lg border-gray-300 text-sm">
+                {% for a in annees %}<option value="{{ a }}"{% if a == annee_choisie %} selected{% endif %}>{{ a }}</option>{% endfor %}
+            </select>
+        </label>
+        <label class="text-sm text-gray-600">Local
+            <select name="local" class="mt-1 block rounded-lg border-gray-300 text-sm">
+                <option value="">Tout l'immeuble</option>
+                {% for l in locaux %}<option value="{{ l.pk }}"{% if local_choisi and l.pk == local_choisi.pk %} selected{% endif %}>Porte {{ l.numero_porte }} ({{ l.get_type_local_display }})</option>{% endfor %}
+            </select>
+        </label>
+    </form>
+
+    <!-- Résumé -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="bg-gray-50 rounded-lg p-4">
+            <p class="text-xs text-gray-500 mb-1">Dépenses {{ annee_choisie }}</p>
+            <p class="text-lg font-bold text-gray-900">{{ total|euro }}</p>
+            <p class="text-xs text-gray-400">{{ lignes|length }} facture{{ lignes|length|pluralize }}</p>
+        </div>
+        <div class="bg-gray-50 rounded-lg p-4">
+            <p class="text-xs text-gray-500 mb-1">Réparties entre les locaux</p>
+            <p class="text-lg font-bold text-gray-900">{{ total_reparti|euro }}</p>
+        </div>
+        <div class="bg-gray-50 rounded-lg p-4">
+            <p class="text-xs text-gray-500 mb-1">Non réparties</p>
+            <p class="text-lg font-bold {% if total_non_reparti %}text-amber-600{% else %}text-gray-900{% endif %}">{{ total_non_reparti|euro }}</p>
+            <p class="text-xs text-gray-400">sans clé, ou clé sans quote-part</p>
+        </div>
+        {% if local_choisi %}
+        <div class="bg-blue-50 rounded-lg p-4">
+            <p class="text-xs text-blue-700 mb-1">Part de la porte {{ local_choisi.numero_porte }}</p>
+            <p class="text-lg font-bold text-blue-900">{{ part_local.total|euro }}</p>
+            <p class="text-xs text-blue-700">dépenses {{ part_local.depenses|euro }}{% if part_local.consommations %} + compteurs {{ part_local.consommations|euro }}{% endif %}</p>
+        </div>
+        {% endif %}
+    </div>
+
+    <!-- Dépenses de l'année -->
+    <div>
+        <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">Dépenses {{ annee_choisie }}</h3>
+            <button hx-get="{% url 'app_depense_create' immeuble_pk=immeuble.pk %}"
+                    hx-target="#modal-content" hx-swap="innerHTML"
+                    class="inline-flex items-center px-3 py-1.5 text-sm text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors">
+                <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
+                Nouvelle dépense
+            </button>
+        </div>
+        {% if lignes %}
+        <!-- Vue mobile -->
+        <div class="space-y-2 lg:hidden">
+            {% for ligne in lignes %}{% with dep=ligne.depense %}
+            <div class="border border-gray-200 rounded-lg p-3">
+                <div class="flex items-start justify-between gap-2">
+                    <div>
+                        <p class="text-sm font-medium text-gray-900">{{ dep.libelle }}</p>
+                        <p class="text-xs text-gray-500">{{ dep.date|date:"d/m/Y" }} - {{ dep.cle_repartition.nom|default:"sans clé" }}{% if not ligne.repartie %} <span class="text-amber-600">(non répartie)</span>{% endif %}
+                            {% if dep.date_debut and dep.date_fin %}<br>période du {{ dep.date_debut|date:"d/m/Y" }} au {{ dep.date_fin|date:"d/m/Y" }}{% endif %}</p>
+                        <p class="text-xs">
+                            {% if dep.justificatif %}<a href="{{ dep.justificatif.url }}" target="_blank" rel="noopener" class="text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}
+                            {% if dep.payee_compte_perso %}<span class="text-gray-500">(compte perso)</span>{% endif %}
+                        </p>
+                    </div>
+                    <div class="text-right shrink-0">
+                        <p class="text-sm font-semibold text-gray-900">{{ dep.montant|euro }}</p>
+                        {% if local_choisi %}<p class="text-xs text-blue-700">porte {{ local_choisi.numero_porte }} : {% if ligne.part_local is not None %}{{ ligne.part_local|euro }}{% else %}-{% endif %}</p>{% endif %}
+                    </div>
+                </div>
+                <div class="mt-2 flex gap-3">
+                    <button hx-get="{% url 'app_depense_edit' pk=dep.pk %}" hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
+                    <button hx-get="{% url 'app_depense_delete' pk=dep.pk %}" hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+                </div>
+            </div>
+            {% endwith %}{% endfor %}
+        </div>
+
+        <!-- Vue desktop -->
+        <div class="hidden lg:block overflow-x-auto">
+            <table class="w-full">
+                <thead>
+                    <tr class="border-b border-gray-200">
+                        <th class="text-left py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Date</th>
+                        <th class="text-left py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Libellé</th>
+                        <th class="text-left py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Clé</th>
+                        <th class="text-right py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Montant</th>
+                        {% if local_choisi %}<th class="text-right py-2 px-3 text-xs font-semibold text-blue-700 uppercase">Porte {{ local_choisi.numero_porte }}</th>{% endif %}
+                        <th class="text-right py-2 px-3 text-xs font-semibold text-gray-500 uppercase"></th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    {% for ligne in lignes %}{% with dep=ligne.depense %}
+                    <tr class="hover:bg-gray-50">
+                        <td class="py-2 px-3 text-sm text-gray-600 whitespace-nowrap">{{ dep.date|date:"d/m/Y" }}</td>
+                        <td class="py-2 px-3 text-sm text-gray-900">{{ dep.libelle }}
+                            {% if dep.justificatif %} <a href="{{ dep.justificatif.url }}" target="_blank" rel="noopener" class="ml-1 text-xs text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}
+                            {% if dep.payee_compte_perso %} <span class="ml-1 text-xs text-gray-500">(compte perso)</span>{% endif %}
+                            {% if dep.date_debut and dep.date_fin %}<br><span class="text-xs text-gray-500">période du {{ dep.date_debut|date:"d/m/Y" }} au {{ dep.date_fin|date:"d/m/Y" }}</span>{% endif %}</td>
+                        <td class="py-2 px-3 text-sm text-gray-600">{{ dep.cle_repartition.nom|default:"-" }}{% if not ligne.repartie %} <span class="text-xs text-amber-600">(non répartie)</span>{% endif %}</td>
+                        <td class="py-2 px-3 text-sm text-right font-medium text-gray-900 whitespace-nowrap">{{ dep.montant|euro }}</td>
+                        {% if local_choisi %}<td class="py-2 px-3 text-sm text-right text-blue-800 whitespace-nowrap">{% if ligne.part_local is not None %}{{ ligne.part_local|euro }}{% else %}-{% endif %}</td>{% endif %}
+                        <td class="py-2 px-3 text-right whitespace-nowrap">
+                            <button hx-get="{% url 'app_depense_edit' pk=dep.pk %}" hx-target="#modal-content" hx-swap="innerHTML"
+                                    class="text-sm text-blue-500 hover:text-blue-700 mr-2">Modifier</button>
+                            <button hx-get="{% url 'app_depense_delete' pk=dep.pk %}" hx-target="#modal-content" hx-swap="innerHTML"
+                                    class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+                        </td>
+                    </tr>
+                    {% endwith %}{% endfor %}
+                </tbody>
+                <tfoot>
+                    <tr class="border-t-2 border-gray-200">
+                        <td colspan="3" class="py-2 px-3 text-sm font-semibold text-gray-900">Total {{ annee_choisie }}</td>
+                        <td class="py-2 px-3 text-sm text-right font-bold text-gray-900 whitespace-nowrap">{{ total|euro }}</td>
+                        {% if local_choisi %}<td class="py-2 px-3 text-sm text-right font-bold text-blue-900 whitespace-nowrap">{{ part_local.depenses|euro }}</td>{% endif %}
+                        <td></td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        {% else %}
+        <p class="text-sm text-gray-500 py-4 text-center">Aucune dépense datée de {{ annee_choisie }}.</p>
+        {% endif %}
+    </div>
+
+    {% if par_cle %}
+    <!-- Totaux par clé -->
+    <div>
+        <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-3">Par clé de répartition</h3>
+        <div class="space-y-1">
+            {% for groupe in par_cle %}
+            <div class="flex items-center justify-between text-sm border-b border-gray-100 py-1.5">
+                <span class="text-gray-700">{{ groupe.nom }} <span class="text-xs text-gray-400">({{ groupe.nombre }})</span>{% if not groupe.repartie %} <span class="text-xs text-amber-600">non répartie</span>{% endif %}</span>
+                <span class="font-medium text-gray-900">{{ groupe.montant|euro }}</span>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    {% if not local_choisi and par_local %}
+    <!-- Répartition par local -->
+    <div>
+        <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-1">Part de chaque local en {{ annee_choisie }}</h3>
+        <p class="text-xs text-gray-500 mb-3">Selon les quote-parts de chaque clé. La régularisation d'un bail applique en plus la
+            période couverte par chaque facture et le temps de présence du locataire.</p>
+        <div class="overflow-x-auto">
+            <table class="w-full">
+                <thead>
+                    <tr class="border-b border-gray-200">
+                        <th class="text-left py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Local</th>
+                        <th class="text-right py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Dépenses</th>
+                        <th class="text-right py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Compteurs</th>
+                        <th class="text-right py-2 px-3 text-xs font-semibold text-gray-500 uppercase">Total</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    {% for ligne in par_local %}
+                    <tr class="hover:bg-gray-50">
+                        <td class="py-2 px-3 text-sm">
+                            <button type="button" class="text-blue-600 hover:text-blue-800"
+                                    hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='charges' %}?annee={{ annee_choisie }}&amp;local={{ ligne.local.pk }}"
+                                    hx-target="#tab-content" hx-swap="innerHTML">Porte {{ ligne.local.numero_porte }}</button>
+                        </td>
+                        <td class="py-2 px-3 text-sm text-right text-gray-700 whitespace-nowrap">{{ ligne.depenses|euro }}</td>
+                        <td class="py-2 px-3 text-sm text-right text-gray-700 whitespace-nowrap">{{ ligne.consommations|euro }}</td>
+                        <td class="py-2 px-3 text-sm text-right font-semibold text-gray-900 whitespace-nowrap">{{ ligne.total|euro }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+
+    {% if consommations %}
+    <!-- Relevés de compteurs -->
+    <div>
+        <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-3">Relevés de compteurs {{ annee_choisie }}{% if local_choisi %} - porte {{ local_choisi.numero_porte }}{% endif %}</h3>
+        <div class="space-y-1">
+            {% for item in consommations %}{% with conso=item.releve %}
+            <div class="flex flex-wrap items-center justify-between gap-2 text-sm border-b border-gray-100 py-1.5">
+                <span class="text-gray-700">{{ conso.date_releve|date:"d/m/Y" }} - porte {{ conso.local.numero_porte }} - {{ conso.cle_repartition.nom }} : {{ conso.quantite }}</span>
+                <span class="font-medium text-gray-900">{% if item.montant is not None %}{{ item.montant|euro }}{% else %}<span class="text-xs text-amber-600">pas de prix unitaire</span>{% endif %}</span>
+            </div>
+            {% endwith %}{% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Clés de répartition -->
+    <div>
+        <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">Clés de répartition</h3>
+            <button hx-get="{% url 'app_cle_create' immeuble_pk=immeuble.pk %}"
+                    hx-target="#modal-content" hx-swap="innerHTML"
+                    class="inline-flex items-center px-3 py-1.5 text-sm text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors">
+                <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
+                Nouvelle clé
+            </button>
+        </div>
+        {% if cles %}
+        <div class="space-y-2">
+            {% for cle in cles %}
+            <div class="border border-gray-200 rounded-lg p-3 flex items-center justify-between">
+                <div>
+                    <a href="{% url 'app_cle_detail' pk=cle.pk %}" class="text-sm font-medium text-blue-600 hover:text-blue-800">{{ cle.nom }}</a>
+                    <p class="text-xs text-gray-500">{{ cle.get_mode_repartition_display }}{% if cle.prix_unitaire %} - {{ cle.prix_unitaire }} EUR/unité{% endif %}</p>
+                    <p class="text-xs text-gray-400">{{ cle.quote_parts.all|length }} quote-part{{ cle.quote_parts.all|length|pluralize }}</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button hx-get="{% url 'app_cle_edit' pk=cle.pk %}"
+                            hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
+                    <button hx-get="{% url 'app_cle_delete' pk=cle.pk %}"
+                            hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-sm text-gray-500 py-4 text-center">Aucune clé de répartition.</p>
+        {% endif %}
+    </div>
+</div>

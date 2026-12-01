@@ -50,7 +50,7 @@
     <!-- Tab bar -->
     <div class="border-b border-gray-200 overflow-x-auto">
         <nav class="flex -mb-px" role="tablist">
-            <button hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='general' %}"
+            <button data-onglet="general" hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='general' %}"
                     hx-target="#tab-content"
                     hx-swap="innerHTML"
                     class="tab-btn px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors
@@ -58,7 +58,7 @@
                     onclick="setActiveTab(this)">
                 General
             </button>
-            <button hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='locaux' %}"
+            <button data-onglet="locaux" hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='locaux' %}"
                     hx-target="#tab-content"
                     hx-swap="innerHTML"
                     class="tab-btn px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors
@@ -66,7 +66,15 @@
                     onclick="setActiveTab(this)">
                 Locaux
             </button>
-            <button hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='finances' %}"
+            <button data-onglet="charges" hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='charges' %}"
+                    hx-target="#tab-content"
+                    hx-swap="innerHTML"
+                    class="tab-btn px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors
+                    {% if active_tab == 'charges' %}border-blue-600 text-blue-600{% else %}border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300{% endif %}"
+                    onclick="setActiveTab(this)">
+                Charges
+            </button>
+            <button data-onglet="finances" hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='finances' %}"
                     hx-target="#tab-content"
                     hx-swap="innerHTML"
                     class="tab-btn px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors
@@ -74,7 +82,7 @@
                     onclick="setActiveTab(this)">
                 Finances
             </button>
-            <button hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='consommations' %}"
+            <button data-onglet="consommations" hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='consommations' %}"
                     hx-target="#tab-content"
                     hx-swap="innerHTML"
                     class="tab-btn px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors
@@ -82,7 +90,7 @@
                     onclick="setActiveTab(this)">
                 Consommations
             </button>
-            <button hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='estimations' %}"
+            <button data-onglet="estimations" hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='estimations' %}"
                     hx-target="#tab-content"
                     hx-swap="innerHTML"
                     class="tab-btn px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors
@@ -95,7 +103,7 @@
 
     <!-- Tab content -->
     <div id="tab-content"
-         hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab=active_tab %}"
+         hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab=active_tab %}{% if filtres_onglet %}?{{ filtres_onglet }}{% endif %}"
          hx-trigger="load"
          hx-swap="innerHTML">
         <div class="p-8 text-center text-gray-400">Chargement...</div>
@@ -110,6 +118,15 @@ function setActiveTab(btn) {
     });
     btn.classList.remove('border-transparent', 'text-gray-500');
     btn.classList.add('border-blue-600', 'text-blue-600');
+    // L'onglet est noté dans l'adresse : on y revient après un ajout ou une modification.
+    history.replaceState(null, '', '?tab=' + btn.dataset.onglet);
 }
+
+// Un onglet peut préciser son adresse complète (ex. Charges : année et local choisis).
+document.body.addEventListener('htmx:afterSwap', function (event) {
+    if (event.detail.target.id !== 'tab-content') return;
+    const racine = event.detail.target.querySelector('[data-adresse]');
+    if (racine) history.replaceState(null, '', racine.dataset.adresse);
+});
 </script>
 {% endblock %}

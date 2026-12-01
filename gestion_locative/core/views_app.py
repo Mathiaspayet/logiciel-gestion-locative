@@ -2,6 +2,7 @@ import hashlib
 import logging
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib import messages
@@ -34,6 +35,7 @@ from core.forms import (
     ProprietaireForm, ChargeFiscaleForm, AmortissementForm, VacanceLocativeForm,
     MotDePasseForm,
 )
+from core import charges as charges_immeuble
 from core.calculators import BailCalculator
 from core.patrimoine_calculators import (
     PatrimoineCalculator, RentabiliteCalculator, RatiosCalculator,
@@ -51,7 +53,7 @@ TAUX_REVALORISATION_ANNUEL = Decimal('1.02')
 
 # Onglets existants : toute autre valeur dans l'adresse renvoie une page 404
 # (et non une erreur 500 « gabarit introuvable »).
-ONGLETS_IMMEUBLE = ('general', 'locaux', 'finances', 'consommations', 'estimations')
+ONGLETS_IMMEUBLE = ('general', 'locaux', 'charges', 'finances', 'consommations', 'estimations')
 ONGLETS_BAIL = ('info', 'occupants', 'regularisations', 'documents')
 
 
@@ -259,6 +261,9 @@ def immeuble_detail_view(request, pk):
         'cashflow': RentabiliteCalculator.get_cashflow_mensuel(immeuble),
         'taux_occupation': RatiosCalculator.get_taux_occupation(immeuble, annee),
         'active_tab': _onglet_actif(request, ONGLETS_IMMEUBLE, 'general'),
+        # Filtres de l'onglet Charges (année, local), gardés dans l'adresse de la page
+        'filtres_onglet': urlencode({cle: request.GET[cle] for cle in ('annee', 'local')
+                                     if request.GET.get(cle, '').isdigit()}),
     }
 
     return render(request, 'app/immeubles/detail.html', context)
@@ -346,8 +351,24 @@ def immeuble_tab_view(request, pk, tab):
         ]
         context['charges_annuelles'] = RentabiliteCalculator.get_charges_annuelles(immeuble, annee)
         context['interets_annuels'] = RentabiliteCalculator.get_interets_annuels(immeuble, annee)
-        context['depenses'] = immeuble.depenses.order_by('-date')[:20]
-        context['cles'] = immeuble.cles_repartition.prefetch_related('quote_parts')
+    elif tab == 'charges':
+        annees = charges_immeuble.annees_disponibles(immeuble, aujourd_hui)
+        demandee = request.GET.get('annee', '')
+        annee_choisie = int(demandee) if demandee.isdigit() and 1900 <= int(demandee) <= 2200 else annee
+        if annee_choisie not in annees:
+            annees = sorted(annees + [annee_choisie], reverse=True)
+        local_id = request.GET.get('local', '')
+        local_choisi = next((l for l in immeuble.locaux.all() if str(l.pk) == local_id), None)
+        context.update(charges_immeuble.charges_de_l_annee(immeuble, annee_choisie, local_choisi))
+        context.update({
+            'annees': annees,
+            'annee_choisie': annee_choisie,
+            'local_choisi': local_choisi,
+            'locaux': sorted(immeuble.locaux.all(), key=lambda l: (l.etage, l.numero_porte)),
+            'cles': immeuble.cles_repartition.prefetch_related('quote_parts'),
+            'adresse_onglet': '?' + urlencode({'tab': 'charges', 'annee': annee_choisie,
+                                               **({'local': local_choisi.pk} if local_choisi else {})}),
+        })
     elif tab == 'consommations':
         context['consommations'] = Consommation.objects.filter(
             local__immeuble=immeuble,

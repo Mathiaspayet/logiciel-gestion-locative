@@ -383,6 +383,58 @@ def lire_finances(utilisateur, immeuble_id, annee=None):
 
 
 @outil(
+    "lire_charges", "Charges d'une année et part de chaque local",
+    "Comme l'onglet Charges de l'immeuble : dépenses datées de l'année, totaux par clé de "
+    "répartition, montant non réparti (sans clé, ou clé sans quote-part), et part de chaque local "
+    "(quote-part de la clé + relevés de compteurs au prix unitaire). Avec local_id : la part de ce "
+    "local sur chaque dépense. La régularisation d'un bail applique en plus la période de chaque "
+    "facture et le temps de présence du locataire.",
+    {"immeuble_id": ENTIER, "annee": ENTIER, "local_id": ENTIER}, requis=("immeuble_id",),
+    lecture_seule=True,
+)
+def lire_charges(utilisateur, immeuble_id, annee=None, local_id=None):
+    from . import charges
+
+    immeuble = _immeuble(immeuble_id)
+    annee = annee or timezone.localdate().year
+    if not 1990 <= annee <= 2100:
+        raise ErreurOutil("annee : valeur invalide.")
+    local = None
+    if local_id is not None:
+        local = immeuble.locaux.filter(pk=local_id).first()
+        if local is None:
+            raise ErreurOutil(f"Local {local_id} introuvable dans cet immeuble.")
+    resultat = charges.charges_de_l_annee(immeuble, annee, local)
+    reponse = {
+        "immeuble": {"id": immeuble.pk, "nom": immeuble.nom},
+        "annee": annee,
+        "total_depenses": resultat['total'],
+        "total_reparti": resultat['total_reparti'],
+        "total_non_reparti": resultat['total_non_reparti'],
+        "par_cle": [{"cle": g['nom'], "montant": g['montant'], "nombre": g['nombre'],
+                     "repartie": g['repartie']} for g in resultat['par_cle']],
+        "par_local": [{"local_id": l['local'].pk, "porte": l['local'].numero_porte,
+                       "depenses": l['depenses'], "compteurs": l['consommations'], "total": l['total']}
+                      for l in resultat['par_local']],
+    }
+    if local:
+        reponse["local"] = {"id": local.pk, "porte": local.numero_porte, **resultat['part_local']}
+        reponse["depenses"] = [
+            {"id": l['depense'].pk, "date": l['depense'].date, "libelle": l['depense'].libelle,
+             "montant": l['depense'].montant,
+             "cle_repartition": l['depense'].cle_repartition.nom if l['depense'].cle_repartition else None,
+             "part_du_local": l['part_local']}
+            for l in resultat['lignes']
+        ]
+        reponse["releves_compteurs"] = [
+            {"date": c['releve'].date_releve, "compteur": c['releve'].cle_repartition.nom,
+             "quantite": c['releve'].quantite, "montant": c['montant']}
+            for c in resultat['consommations']
+        ]
+    return reponse
+
+
+@outil(
     "lister_alertes", "Ce qui demande une action",
     "Liste les points à traiter : jours sans tarification, révisions de loyer possibles (tarification "
     "en vigueur depuis plus d'un an avec un indice), locataires sans e-mail, régularisations non "
