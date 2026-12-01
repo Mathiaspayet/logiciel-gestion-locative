@@ -1,5 +1,17 @@
 # Changelog - Gestion Locative
 
+## [2026-12-01] - Correctif : provisions de charges d'un bail trimestriel
+
+- Le décompte de régularisation comptait les charges d'un bail trimestriel
+  chaque mois (12 fois par an au lieu de 4) : le montant « charges » d'une
+  tarification trimestrielle est celui d'un trimestre, comme sur les quittances.
+- Le calcul suit maintenant les périodes de paiement (trimestres comptés depuis
+  le mois d'entrée) ; une période coupée (entrée, sortie, révision, trimestre à
+  cheval sur deux années) est comptée au prorata des jours. Baux mensuels :
+  aucun changement.
+- 2 tests (134 au total). Les régularisations trimestrielles déjà enregistrées
+  avec l'ancien calcul sont à refaire.
+
 ## [2026-12-01] - Le connecteur peut agir sur presque toutes les fiches
 
 - `core/mcp_donnees.py` : registre de 18 types de fiches (propriétaire,

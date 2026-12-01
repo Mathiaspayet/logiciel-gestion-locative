@@ -104,6 +104,31 @@ class ProvisionsMensuellesTests(BaseFixture):
         self.assertIsInstance(total, Decimal)
         self.assertEqual(total, Decimal("100.00"))
 
+    def test_bail_trimestriel_compte_une_fois_par_trimestre(self):
+        """Bail trimestriel : les charges de la tarification sont celles d'un trimestre (pas d'un mois)."""
+        bail = Bail.objects.create(local=self.local, date_debut=date(2024, 1, 1), frequence_paiement="TRIMESTRIEL")
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 1, 1),
+            loyer_hc=Decimal("3000"), charges=Decimal("300"),
+        )
+        total, details = BailCalculator.calculer_provisions_mensuelles(bail, date(2024, 1, 1), date(2024, 12, 31))
+        self.assertEqual(total, Decimal("1200"))  # 4 trimestres, et non 12 fois 300
+        self.assertEqual(len(details), 4)
+        self.assertTrue(details[0].startswith("Trimestre 01/2024-03/2024 : Trimestre complet"))
+
+    def test_bail_trimestriel_entre_en_cours_de_trimestre(self):
+        """Trimestres comptés depuis le mois d'entrée ; trimestre à cheval sur deux années au prorata."""
+        bail = Bail.objects.create(local=self.local, date_debut=date(2024, 2, 15), frequence_paiement="TRIMESTRIEL")
+        BailTarification.objects.create(
+            bail=bail, date_debut=date(2024, 2, 15),
+            loyer_hc=Decimal("3000"), charges=Decimal("300"),
+        )
+        total, _ = BailCalculator.calculer_provisions_mensuelles(bail, date(2024, 1, 1), date(2024, 12, 31))
+        # Fév.-avr. (90 j) : 76 jours ; mai-juil. et août-oct. complets ; nov.-janv. (92 j) : 61 jours en 2024
+        attendu = ((Decimal("300") * 76 / 90).quantize(Decimal("0.01")) + Decimal("600")
+                   + (Decimal("300") * 61 / 92).quantize(Decimal("0.01")))
+        self.assertEqual(total, attendu)
+
     def test_mois_complet_hors_periode_de_bail(self):
         """Un bail termine ne genere pas de provisions apres sa date de fin."""
         bail = Bail.objects.create(
