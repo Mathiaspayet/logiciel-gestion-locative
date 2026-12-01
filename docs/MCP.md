@@ -46,6 +46,8 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 - « Prépare le point TVA du trimestre pour le comptable. »
 - « Récupère ma facture EDF de novembre dans le Chrome du NAS et traite-la. »
 - « Dépose les justificatifs du 3e trimestre sur le portail du comptable. »
+- « Crée une clé de répartition « Eau froide » au tantième pour la résidence, avec 120 pour A1 et 80 pour A2. »
+- « Le locataire de A2 part le 31 janvier : mets la date de fin sur son bail. »
 
 ## Ce que Claude peut faire (outils)
 
@@ -74,10 +76,26 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 | `lister_telechargements_chrome` | fichiers récemment téléchargés dans le Chrome du NAS |
 | `importer_telechargements_chrome` | les faire entrer dans les factures reçues |
 | `preparer_depot_comptable` | préparer les justificatifs du trimestre à déposer avec le Chrome du NAS |
+| `decrire_donnees` | types de fiches modifiables et leurs champs (choix possibles, références) |
+| `lister_objets` | lister les fiches d'un type, avec filtres (ex. quote-parts d'une clé) |
+| `enregistrer_objet` | créer ou modifier une fiche (mêmes contrôles que l'application) |
+| `supprimer_objet` | supprimer une fiche, en deux temps (aperçu de ce qui disparaît, puis confirmation) |
 
 Dans Claude, chaque outil peut être réglé sur *Toujours autoriser*, *Demander* ou
 *Bloqué* (page du connecteur → permissions des outils). Conseil : laissez
-`definir_dossier_archives` sur *Demander*.
+`definir_dossier_archives` et `supprimer_objet` sur *Demander*.
+
+Les quatre derniers outils donnent accès à **presque toutes les fiches** :
+propriétaires, immeubles, locaux, baux, tarifications, occupants, clés de
+répartition et quote-parts, dépenses, consommations, ajustements,
+régularisations, crédits (l'échéancier est recalculé quand les conditions
+changent) et leurs échéances, estimations, charges fiscales, amortissements,
+vacances. Ils passent par les **mêmes formulaires que l'application** : mêmes
+champs, mêmes contrôles (dates, pas de chevauchement de loyers, clé du bon
+immeuble…). Le « parent » d'une fiche (l'immeuble d'un local, le bail d'une
+tarification…) ne change pas après sa création. Les justificatifs (fichiers)
+arrivent par la page Factures. Les réglages (e-mails, sauvegardes) restent dans
+la page Réglages.
 
 `preparer_document` renvoie un **lien de téléchargement** (valable 7 jours) : il
 faut être connecté à l'application pour l'ouvrir. Le lien refabrique le document à

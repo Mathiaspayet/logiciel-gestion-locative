@@ -1345,3 +1345,81 @@ def preparer_depot_comptable(utilisateur, annee, trimestre):
     fichiers = _erreur_chrome(chrome.preparer_depot, annee, trimestre)
     return {"trimestre": comptable.cle(annee, trimestre), "nombre": len(fichiers), "fichiers": fichiers,
             "chemins_pour_le_depot": [f["chemin_pont"] for f in fichiers]}
+
+
+# --------------------------------------------------------------------------- toutes les données
+
+def _erreur_donnees(fonction, *args, **kwargs):
+    from . import mcp_donnees
+    try:
+        return fonction(*args, **kwargs)
+    except mcp_donnees.ErreurDonnees as e:
+        raise ErreurOutil(str(e))
+
+
+def _types_de_fiches():
+    from . import mcp_donnees
+    return list(mcp_donnees.TYPES)
+
+
+@outil(
+    "decrire_donnees", "Types de fiches et leurs champs",
+    "Sans « type » : la liste des types de fiches que Claude peut lire, créer, modifier ou supprimer "
+    "(propriétaire, immeuble, local, bail, tarification, occupant, clé de répartition, quote-part, "
+    "dépense, consommation, ajustement, régularisation, crédit, échéance de crédit, estimation, charge "
+    "fiscale, amortissement, vacance), avec leur « parent ». Avec « type » : ses champs (type, obligatoire, "
+    "choix possibles avec leurs codes, références vers d'autres fiches). À lire avant enregistrer_objet.",
+    {"type": {"type": "string", "enum": _types_de_fiches()}}, lecture_seule=True,
+)
+def decrire_donnees(utilisateur, type=None):
+    from . import mcp_donnees
+    return _erreur_donnees(mcp_donnees.decrire, type)
+
+
+@outil(
+    "lister_objets", "Lister des fiches",
+    "Fiches d'un type, avec leur identifiant et la valeur de chaque champ ; « filtres » = égalité sur des "
+    "champs, ex. {\"immeuble\": 3} pour les clés de répartition d'un immeuble, {\"cle\": 5} pour les "
+    "quote-parts d'une clé, {\"credit\": 2, \"payee\": false} pour les échéances non payées.",
+    {"type": {"type": "string", "enum": _types_de_fiches()}, "filtres": {"type": "object"}, "limite": ENTIER},
+    requis=("type",), lecture_seule=True,
+)
+def lister_objets(utilisateur, type, filtres=None, limite=100):
+    from . import mcp_donnees
+    return _erreur_donnees(mcp_donnees.lister, type, filtres, max(1, min(limite, 500)))
+
+
+@outil(
+    "enregistrer_objet", "Créer ou modifier une fiche",
+    "Sans « id » : crée une fiche de ce type avec « valeurs » (champs obligatoires de decrire_donnees). "
+    "Avec « id » : modifie la fiche, seuls les champs donnés changent. Mêmes contrôles que l'application "
+    "(dates, chevauchement de tarifications, clé du bon immeuble...) : en cas de refus, rien n'est "
+    "enregistré et le message dit pourquoi. Références : identifiant de la fiche visée ; choix : le code ; "
+    "dates AAAA-MM-JJ ; montants en nombre. Le parent (immeuble d'un local, bail d'une tarification...) ne "
+    "change pas après la création. Annoncer chaque création ou modification ; demander l'accord avant tout "
+    "changement qui touche les loyers, les baux ou l'argent des locataires.",
+    {"type": {"type": "string", "enum": _types_de_fiches()}, "id": ENTIER, "valeurs": {"type": "object"}},
+    requis=("type", "valeurs"),
+)
+def enregistrer_objet(utilisateur, type, valeurs, id=None):
+    from . import mcp_donnees
+    resultat = _erreur_donnees(mcp_donnees.enregistrer, type, valeurs, id)
+    journal.info("Fiche %s %s par %s : %s", type, resultat["action"], utilisateur, resultat["fiche"]["id"])
+    return resultat
+
+
+@outil(
+    "supprimer_objet", "Supprimer une fiche",
+    "En deux temps. Sans confirmer (ou confirmer=false) : rien n'est supprimé, l'outil indique tout ce qui "
+    "disparaîtrait avec la fiche (ex. un bail emporte ses tarifications, occupants, régularisations). "
+    "Montrer cette liste à la personne ; seulement si elle confirme explicitement, recommencer avec "
+    "confirmer=true. Les fichiers des archives du NAS ne sont jamais touchés.",
+    {"type": {"type": "string", "enum": _types_de_fiches()}, "id": ENTIER, "confirmer": BOOLEEN},
+    requis=("type", "id"), destructif=True,
+)
+def supprimer_objet(utilisateur, type, id, confirmer=False):
+    from . import mcp_donnees
+    resultat = _erreur_donnees(mcp_donnees.supprimer, type, id, confirmer)
+    if resultat["supprime"]:
+        journal.info("Fiche %s n° %s supprimée par %s", type, id, utilisateur)
+    return resultat
