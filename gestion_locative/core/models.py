@@ -5,6 +5,8 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 class Proprietaire(models.Model):
@@ -1177,3 +1179,68 @@ class EnvoiEmail(models.Model):
 
     def __str__(self):
         return f"{self.get_type_envoi_display()} {self.sujet} ({'envoyé' if self.reussi else 'échec'})"
+
+
+class DocumentGenere(models.Model):
+    """Copie d'un document PDF fabriqué pour un bail (quittance, avis d'échéance, régularisation...).
+
+    params garde la description qui a servi à le fabriquer (core/documents.py) :
+    le document peut être refait à l'identique avec les données du moment
+    (« Regénérer »). Un même document (même bail, même type, mêmes périodes ou
+    dates : champ cle) n'existe qu'une fois : le refaire remplace la copie.
+    """
+    TYPE_CHOICES = [
+        ('quittance', 'Quittance'),
+        ('avis_echeance', "Avis d'échéance"),
+        ('regularisation', 'Régularisation des charges'),
+        ('revision_loyer', 'Révision du loyer'),
+        ('solde_tout_compte', 'Solde de tout compte'),
+    ]
+    SOURCE_CHOICES = [
+        ('APPLICATION', "Depuis l'application"),
+        ('CLAUDE', 'Par Claude'),
+        ('EMAIL', 'Envoyée par e-mail'),
+    ]
+    bail = models.ForeignKey(Bail, on_delete=models.CASCADE, related_name='documents_generes')
+    type_document = models.CharField(max_length=30, choices=TYPE_CHOICES)
+    cle = models.CharField(max_length=200)
+    libelle = models.CharField(max_length=200)
+    params = models.JSONField()
+    resume = models.JSONField(default=dict, blank=True)
+    fichier = models.FileField(upload_to='documents/%Y/')
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default='APPLICATION')
+    cree_le = models.DateTimeField(auto_now_add=True)
+    genere_le = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        verbose_name = "Document généré"
+        verbose_name_plural = "Documents générés"
+        ordering = ['-genere_le', '-pk']
+        constraints = [
+            models.UniqueConstraint(fields=['bail', 'cle'], name='document_genere_unique'),
+        ]
+
+    def __str__(self):
+        return f"{self.libelle} ({self.bail})"
+
+    @property
+    def montant_resume(self):
+        """(intitulé, montant) le plus parlant du document, ou None."""
+        resume = self.resume or {}
+        try:
+            if self.type_document in ('quittance', 'avis_echeance'):
+                return ('Total', sum(Decimal(p['total']) for p in resume.get('periodes', [])))
+            if self.type_document == 'regularisation':
+                return ('Solde', Decimal(resume['solde']))
+            if self.type_document == 'revision_loyer':
+                return ('Nouveau loyer HC', Decimal(resume['nouveau_loyer_hc']))
+        except (KeyError, ArithmeticError, TypeError, ValueError):
+            pass
+        return None
+
+
+@receiver(post_delete, sender=DocumentGenere)
+def _effacer_fichier_du_document(sender, instance, **kwargs):
+    """Le fichier PDF n'appartient qu'à ce document : il part avec lui (même par cascade)."""
+    if instance.fichier:
+        instance.fichier.delete(save=False)

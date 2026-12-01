@@ -1,0 +1,38 @@
+{% load app_filters %}
+<div id="documents-generes">
+    <h3 class="text-sm font-semibold text-gray-500 uppercase tracking-wider mb-1">Documents générés</h3>
+    <p class="text-xs text-gray-500 mb-3">Une copie de chaque document fabriqué (ici, par Claude ou envoyé par e-mail).
+        « Regénérer » le refait avec les données actuelles, par exemple après une correction.</p>
+    {% if message %}
+    <p class="mb-3 text-sm rounded-lg px-3 py-2 {% if alerte %}bg-amber-50 text-amber-800{% else %}bg-green-50 text-green-800{% endif %}">{{ message }}</p>
+    {% endif %}
+    {% if documents_generes %}
+    <div class="space-y-2">
+        {% for doc in documents_generes %}
+        <div class="border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0">
+                <a href="{% url 'app_document_genere' pk=doc.pk %}" target="_blank" rel="noopener"
+                   class="text-sm font-medium text-blue-600 hover:text-blue-800">{{ doc.libelle }}</a>
+                <p class="text-xs text-gray-500">
+                    {{ doc.get_source_display }} - fait le {{ doc.genere_le|date:"d/m/Y à H:i" }}
+                    {% with m=doc.montant_resume %}{% if m %} - {{ m.0 }} {{ m.1|euro }}{% endif %}{% endwith %}
+                    {% if doc.params.enregistrer_regularisation %} - enregistrée dans l'historique{% endif %}
+                </p>
+            </div>
+            <div class="flex items-center gap-3 shrink-0">
+                <a href="{% url 'app_document_genere' pk=doc.pk %}" target="_blank" rel="noopener"
+                   class="text-sm text-blue-500 hover:text-blue-700">Ouvrir</a>
+                <button hx-post="{% url 'app_document_genere_regenerer' pk=doc.pk %}"
+                        hx-target="#documents-generes" hx-swap="outerHTML"
+                        class="text-sm text-gray-600 hover:text-gray-900">Regénérer</button>
+                <button hx-get="{% url 'app_document_genere_supprimer' pk=doc.pk %}"
+                        hx-target="#modal-content" hx-swap="innerHTML"
+                        class="text-sm text-red-400 hover:text-red-600">Supprimer</button>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-sm text-gray-500 py-2">Aucun document généré pour ce bail pour l'instant.</p>
+    {% endif %}
+</div>

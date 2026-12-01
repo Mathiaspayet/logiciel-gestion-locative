@@ -15,6 +15,7 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
+from . import documents
 from .models import Bail
 from .pdf_generator import PDFGenerator
 from .calculators import BailCalculator
@@ -136,6 +137,13 @@ def generer_periodes_disponibles(bail, nb_periodes=None):
 # VUES PDF (Refactorisées)
 # ============================================================================
 
+def _produire_et_conserver(params, enregistrer_regularisation=False):
+    """Fabrique le PDF décrit par params et en garde une copie dans « Documents générés »."""
+    document = documents.produire_document(params, enregistrer_regularisation=enregistrer_regularisation)
+    documents.conserver(params, document, source='APPLICATION')
+    return document['pdf']
+
+
 @login_required
 def generer_quittance_pdf(request, pk):
     """
@@ -172,9 +180,10 @@ def generer_quittance_pdf(request, pk):
         if not periodes_selectionnees:
             return HttpResponse("Erreur: Aucune période sélectionnée.", status=400)
 
-        # Générer PDF
-        generator = PDFGenerator(bail)
-        pdf_content = generator.generer_quittance(periodes_selectionnees)
+        # Générer le PDF et en garder une copie (onglet Documents du bail)
+        params = {'type': 'quittance', 'bail_id': bail.pk,
+                  'mois': [p[:7] for p in periodes_selectionnees]}
+        pdf_content = _produire_et_conserver(params)
 
         # Préparer nom fichier
         occupant = bail.occupants.filter(role='LOCATAIRE').first()
@@ -193,7 +202,7 @@ def generer_quittance_pdf(request, pk):
         logger.info(f"Quittance générée: {filename} ({len(pdf_content)} bytes)")
         return response
 
-    except (TarificationNotFoundError, InvalidPeriodError) as e:
+    except (TarificationNotFoundError, InvalidPeriodError, documents.ErreurDocument) as e:
         logger.error(f"Erreur génération quittance bail {pk}: {str(e)}")
         return HttpResponse(str(e), status=400)
     except ValueError:
@@ -238,8 +247,9 @@ def generer_avis_echeance_pdf(request, pk):
         if not periodes_selectionnees:
             return HttpResponse("Erreur: Aucune période sélectionnée.", status=400)
 
-        generator = PDFGenerator(bail)
-        pdf_content = generator.generer_avis_echeance(periodes_selectionnees)
+        params = {'type': 'avis_echeance', 'bail_id': bail.pk,
+                  'mois': [p[:7] for p in periodes_selectionnees]}
+        pdf_content = _produire_et_conserver(params)
 
         occupant = bail.occupants.filter(role='LOCATAIRE').first()
         nom_locataire = occupant.nom.upper().replace(" ", "_") if occupant else "Inconnu"
@@ -253,7 +263,7 @@ def generer_avis_echeance_pdf(request, pk):
         logger.info(f"Avis d'échéance généré: {filename}")
         return response
 
-    except (TarificationNotFoundError, InvalidPeriodError) as e:
+    except (TarificationNotFoundError, InvalidPeriodError, documents.ErreurDocument) as e:
         logger.error(f"Erreur génération avis bail {pk}: {str(e)}")
         return HttpResponse(str(e), status=400)
     except ValueError:
@@ -304,9 +314,10 @@ def generer_regularisation_pdf(request, pk):
         if not date_debut or not date_fin:
             return HttpResponse("Erreur: Dates manquantes.", status=400)
 
-        # Générer PDF
-        generator = PDFGenerator(bail)
-        pdf_content = generator.generer_regularisation(date_debut, date_fin, enregistrer)
+        # Générer le PDF et en garder une copie (onglet Documents du bail)
+        params = {'type': 'regularisation', 'bail_id': bail.pk, 'date_debut': date_debut,
+                  'date_fin': date_fin, 'enregistrer_regularisation': enregistrer}
+        pdf_content = _produire_et_conserver(params, enregistrer)
 
         # Préparer nom fichier
         filename = (
@@ -321,7 +332,7 @@ def generer_regularisation_pdf(request, pk):
         logger.info(f"Régularisation générée: {filename} ({len(pdf_content)} bytes)")
         return response
 
-    except TarificationNotFoundError as e:
+    except (TarificationNotFoundError, documents.ErreurDocument) as e:
         logger.error(f"Erreur génération régularisation bail {pk}: {str(e)}")
         return HttpResponse(str(e), status=400)
     except ValueError:
@@ -364,19 +375,19 @@ def generer_solde_tout_compte_pdf(request, pk):
         date_sortie = request.POST.get('date_sortie')
         statut_loyer = request.POST.get('statut_loyer')
         try:
-            montant_retenues = float(request.POST.get('montant_retenues') or 0)
-        except (ValueError, TypeError):
+            montant_retenues = Decimal(request.POST.get('montant_retenues') or 0)
+        except (InvalidOperation, TypeError):
             return HttpResponse("Erreur: Montant des retenues invalide.", status=400)
         desc_retenues = request.POST.get('desc_retenues', '')
 
         if not date_sortie:
             return HttpResponse("Erreur: Date de sortie manquante.", status=400)
 
-        # Générer PDF
-        generator = PDFGenerator(bail)
-        pdf_content = generator.generer_solde_tout_compte(
-            date_sortie, statut_loyer, montant_retenues, desc_retenues
-        )
+        # Générer le PDF et en garder une copie (onglet Documents du bail)
+        params = {'type': 'solde_tout_compte', 'bail_id': bail.pk, 'date_sortie': date_sortie,
+                  'statut_loyer': statut_loyer or '', 'montant_retenues': str(montant_retenues),
+                  'desc_retenues': desc_retenues}
+        pdf_content = _produire_et_conserver(params)
 
         # Nom du fichier
         filename = f"Solde_Tout_Compte_{bail.local.numero_porte}.pdf"
@@ -388,7 +399,7 @@ def generer_solde_tout_compte_pdf(request, pk):
         logger.info(f"Solde tout compte généré: {filename}")
         return response
 
-    except TarificationNotFoundError as e:
+    except (TarificationNotFoundError, documents.ErreurDocument) as e:
         logger.error(f"Erreur génération solde bail {pk}: {str(e)}")
         return HttpResponse(str(e), status=400)
     except ValueError:
@@ -543,11 +554,10 @@ def generer_revision_loyer_pdf(request, pk):
 
             return redirect('creer_tarification_from_revision', pk=bail.pk)
 
-        # Sinon : générer juste le PDF
-        generator = PDFGenerator(bail)
-        pdf_content = generator.generer_revision_loyer(
-            nouvel_indice, nouveau_trimestre, date_app, revision['ancien_indice']
-        )
+        # Sinon : générer juste le PDF (et en garder une copie)
+        params = {'type': 'revision_loyer', 'bail_id': bail.pk, 'nouvel_indice': str(nouvel_indice),
+                  'trimestre': nouveau_trimestre, 'date_application': date_app.isoformat()}
+        pdf_content = _produire_et_conserver(params)
 
         filename = f"Revision_Loyer_{_nom_fichier_sur(bail.local.numero_porte)}.pdf"
 
@@ -557,6 +567,8 @@ def generer_revision_loyer_pdf(request, pk):
         logger.info(f"Révision loyer générée: {filename}")
         return response
 
+    except documents.ErreurDocument as e:
+        return HttpResponse(f"Erreur : {e}", status=400)
     except Exception:
         logger.exception(f"Erreur génération révision bail {pk}")
         return HttpResponse("Une erreur interne est survenue. Consultez les logs pour plus de détails.", status=500)

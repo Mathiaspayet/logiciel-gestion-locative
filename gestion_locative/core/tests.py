@@ -23,12 +23,32 @@ from core.models import (
     Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
     CleRepartition, QuotePart, Depense, Consommation, Regularisation,
     CreditImmobilier, ChargeFiscale, VacanceLocative, EstimationValeur, Amortissement,
+    DocumentGenere,
 )
 from core.calculators import BailCalculator
 from core.exceptions import InvalidPeriodError, TarificationNotFoundError
 from core.patrimoine_calculators import (
     CreditGenerator, FiscaliteCalculator, RentabiliteCalculator, RatiosCalculator,
 )
+
+
+# Les tests ne doivent rien écrire dans le dossier media/ du projet (copies des
+# documents générés, justificatifs...) : un dossier temporaire le remplace.
+_MEDIA_DES_TESTS = None
+
+
+def setUpModule():
+    global _MEDIA_DES_TESTS
+    dossier = tempfile.mkdtemp(prefix="media-tests-")
+    _MEDIA_DES_TESTS = (dossier, override_settings(MEDIA_ROOT=dossier))
+    _MEDIA_DES_TESTS[1].enable()
+
+
+def tearDownModule():
+    import shutil
+    dossier, reglage = _MEDIA_DES_TESTS
+    reglage.disable()
+    shutil.rmtree(dossier, ignore_errors=True)
 
 
 class BaseFixture(TestCase):
@@ -1176,6 +1196,115 @@ class OngletChargesTests(ConnecteFixture):
         self.assertIn(f'?tab=charges&amp;local={self.local2.pk}', html)
 
 
+class DocumentsGeneresTests(ConnecteFixture):
+    """Copies des documents fabriqués : liste du bail, regénération, suppression."""
+
+    def setUp(self):
+        super().setUp()
+        self.bail = Bail.objects.create(local=self.local, date_debut=date(2025, 1, 1))
+        self.tarif = BailTarification.objects.create(bail=self.bail, date_debut=date(2025, 1, 1),
+                                                     loyer_hc=Decimal("600"), charges=Decimal("50"))
+        Occupant.objects.create(bail=self.bail, nom="Martin", prenom="Claire", role='LOCATAIRE')
+
+    def quittance(self, *periodes):
+        reponse = self.client.post(f'/api/quittance/{self.bail.pk}/', {'periodes': list(periodes)})
+        self.assertEqual(reponse.status_code, 200, reponse.content[:200])
+        return reponse
+
+    def test_copie_gardee_et_remplacee(self):
+        self.quittance('2025-03-01')
+        copie = DocumentGenere.objects.get()
+        self.assertEqual((copie.source, copie.libelle), ("APPLICATION", "Quittance du 01/03/2025 au 31/03/2025"))
+        self.assertEqual(copie.montant_resume, ('Total', Decimal("650.00")))
+        premier_fichier = copie.fichier.path
+        self.assertTrue(Path(premier_fichier).exists())
+
+        # Le même document refait remplace la copie (pas de doublon, ancien fichier effacé)
+        self.quittance('2025-03-01')
+        self.assertEqual(DocumentGenere.objects.count(), 1)
+        copie = DocumentGenere.objects.get()
+        if copie.fichier.path != premier_fichier:
+            self.assertFalse(Path(premier_fichier).exists())
+        self.quittance('2025-04-01')
+        self.assertEqual(DocumentGenere.objects.count(), 2)
+
+        # Liste dans l'onglet Documents, et ouverture du PDF
+        html = self.client.get(f'/app/baux/{self.bail.pk}/tab/documents/').content.decode()
+        self.assertIn('Quittance du 01/03/2025 au 31/03/2025', html)
+        reponse = self.client.get(f'/app/documents-generes/{copie.pk}/')
+        self.assertEqual(reponse['Content-Type'], 'application/pdf')
+        self.assertTrue(b''.join(reponse.streaming_content).startswith(b'%PDF'))
+
+    def test_regenerer_apres_un_changement(self):
+        self.quittance('2025-03-01')
+        copie = DocumentGenere.objects.get()
+        url = f'/app/documents-generes/{copie.pk}/regenerer/'
+        self.assertEqual(self.client.get(url).status_code, 405)  # seulement par le bouton (POST)
+
+        html = self.client.post(url).content.decode()
+        self.assertIn('montants identiques', html)
+
+        self.tarif.charges = Decimal("80")
+        self.tarif.save()
+        html = self.client.post(url).content.decode()
+        self.assertIn('les montants ont changé', html)
+        self.assertEqual(DocumentGenere.objects.get().montant_resume, ('Total', Decimal("680.00")))
+
+    def test_regularisation_enregistree_regeneree_puis_copie_supprimee(self):
+        cle = CleRepartition.objects.create(immeuble=self.immeuble, nom="Generales")
+        QuotePart.objects.create(cle=cle, local=self.local, valeur=Decimal("100"))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=cle, date=date(2025, 6, 1),
+                               libelle="Menage", montant=Decimal("500"))
+        self.client.post(f'/api/regularisation/{self.bail.pk}/',
+                         {'date_debut': '2025-01-01', 'date_fin': '2025-12-31', 'enregistrer_historique': 'on'})
+        copie = DocumentGenere.objects.get()
+        self.assertTrue(copie.params['enregistrer_regularisation'])
+        self.assertEqual(Regularisation.objects.get().montant_reel, Decimal("500.00"))
+
+        # Une dépense oubliée : regénérer met aussi l'historique à jour
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=cle, date=date(2025, 9, 1),
+                               libelle="Assurance", montant=Decimal("300"))
+        html = self.client.post(f'/app/documents-generes/{copie.pk}/regenerer/').content.decode()
+        self.assertIn("historique des régularisations", html)
+        self.assertEqual(Regularisation.objects.get().montant_reel, Decimal("800.00"))
+
+        # Supprimer la copie : le fichier part, la régularisation enregistrée reste
+        fichier = Path(DocumentGenere.objects.get().fichier.path)
+        self.assertIn("Seule la copie", self.client.get(f'/app/documents-generes/{copie.pk}/supprimer/').content.decode())
+        reponse = self.client.post(f'/app/documents-generes/{copie.pk}/supprimer/')
+        self.assertEqual(reponse['HX-Redirect'], f'/app/baux/{self.bail.pk}/?tab=documents')
+        self.assertFalse(DocumentGenere.objects.exists())
+        self.assertFalse(fichier.exists())
+        self.assertEqual(Regularisation.objects.count(), 1)
+
+    def test_erreur_de_regeneration_et_suppression_du_bail(self):
+        self.quittance('2025-03-01')
+        copie = DocumentGenere.objects.get()
+        fichier = Path(copie.fichier.path)
+        self.tarif.delete()  # plus de tarification : impossible de refaire la quittance
+        html = self.client.post(f'/app/documents-generes/{copie.pk}/regenerer/').content.decode()
+        self.assertIn('Impossible de regénérer', html)
+        self.assertTrue(fichier.exists())  # l'ancienne copie est gardée
+
+        self.bail.delete()  # suppression en cascade : le fichier part aussi
+        self.assertFalse(fichier.exists())
+
+    def test_solde_et_revision_gardes(self):
+        self.client.post(f'/api/solde_tout_compte/{self.bail.pk}/',
+                         {'date_sortie': '2025-06-30', 'statut_loyer': 'PAYE_TOTAL', 'montant_retenues': '50',
+                          'desc_retenues': 'Menage'})
+        self.tarif.indice_reference = Decimal("140")
+        self.tarif.save()
+        self.client.post(f'/api/revision_loyer/{self.bail.pk}/',
+                         {'choix_indice': 'MANUEL', 'nouvel_indice_manuel': '145', 'nouveau_trimestre_manuel': 'T1 2026',
+                          'date_application': '2026-01-01'})
+        libelles = set(DocumentGenere.objects.values_list('libelle', flat=True))
+        self.assertEqual(libelles, {"Solde de tout compte au 30/06/2025", "Révision du loyer au 01/01/2026"})
+        copie = DocumentGenere.objects.get(type_document='solde_tout_compte')
+        html = self.client.post(f'/app/documents-generes/{copie.pk}/regenerer/').content.decode()
+        self.assertIn('refait avec les données actuelles', html)
+
+
 class AmortissementsEtVacancesTests(ConnecteFixture):
 
     def test_amortissement(self):
@@ -1606,6 +1735,12 @@ class McpOutilsTests(McpFixture):
         self.assertFalse(erreur, doc)
         self.assertEqual(doc["montants"]["periodes"][0]["total"], "650.00")
         self.assertIsNone(doc["archive"])
+        copie = DocumentGenere.objects.get(pk=doc["copie_dans_l_application"]["id"])
+        self.assertEqual((copie.source, copie.bail, copie.type_document), ("CLAUDE", self.bail, "quittance"))
+        erreur, doc2 = self.outil(self.jeton, "preparer_document", type="quittance", bail_id=self.bail.pk,
+                                  mois=[mois], conserver=False)
+        self.assertIsNone(doc2["copie_dans_l_application"])
+        self.assertEqual(DocumentGenere.objects.count(), 1)
 
         chemin = urlsplit(doc["lien_telechargement"]).path
         self.assertEqual(self.client.get(chemin).status_code, 302)  # connexion exigée
@@ -2332,6 +2467,7 @@ class EmailsTests(McpFixture):
         envoi = EnvoiEmail.objects.get()
         self.assertTrue(envoi.reussi and envoi.automatique)
         self.assertTrue((dossier / Path(envoi.chemin_archive).name).exists())
+        self.assertEqual(DocumentGenere.objects.get().source, "EMAIL")
 
         # Jamais deux fois la même période ; pas d'envoi tardif au-delà du rattrapage
         planificateur.tour(self.moment(datetime.timedelta(hours=2)))

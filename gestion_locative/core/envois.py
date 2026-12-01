@@ -221,6 +221,10 @@ def envoyer_quittance(bail, periode, reglages, automatique=False):
         pieces_jointes=[(document['nom_fichier'], document['pdf'], 'application/pdf')],
         copie_cachee=[reglages.email_adresse] if reglages.quittances_copie and reglages.email_adresse else [],
     )
+    if envoi.reussi:
+        # Copie dans la liste « Documents générés » du bail
+        documents.conserver({'type': 'quittance', 'bail_id': bail.pk, 'mois': [periode.strftime('%Y-%m')]},
+                            document, source='EMAIL')
     if envoi.reussi and reglages.quittances_archiver and immeuble.dossier_archives:
         try:
             envoi.chemin_archive = archives.enregistrer_nouveau_fichier(
