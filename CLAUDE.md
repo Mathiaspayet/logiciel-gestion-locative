@@ -4,6 +4,13 @@
 didactique (expliquer les termes techniques simplement), et demander
 confirmation avant toute action irréversible.**
 
+**Fusion des PR (consigne du 01/12/2026) :** Mathias autorise la fusion
+systématique des PR ouvertes par Claude dans ce dépôt, dès que les tests GitHub
+sont verts et qu'il n'y a pas de conflit (pas besoin de redemander). Toujours
+lui dire ensuite ce qui a été fusionné et ce qu'il doit faire de son côté.
+Les autres actions irréversibles (données réelles, NAS…) demandent toujours
+confirmation.
+
 ## Le projet
 Application Django de gestion locative (immeubles, baux, tarifications,
 charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
