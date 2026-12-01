@@ -426,8 +426,28 @@ class GenerationPdfTests(BaseFixture):
         regul = Regularisation.objects.get()
         # Quote-part unique : la totalite de la depense revient au local.
         self.assertEqual(regul.montant_reel, Decimal("1200.00"))
-        self.assertEqual(regul.montant_provisions, Decimal("1200.00"))
-        self.assertEqual(regul.solde, Decimal("0.00"))
+        # Provisions versees : 12 x 100 sur charges + 12 x 10 sur taxes
+        self.assertEqual(regul.montant_provisions, Decimal("1320.00"))
+        self.assertEqual(regul.solde, Decimal("-120.00"))
+
+    def test_regularisation_deduit_les_provisions_sur_taxes(self):
+        """Bail trimestriel avec acompte de taxe foncière : les deux acomptes sont déduits."""
+        bail = Bail.objects.create(local=self.local, date_debut=date(2025, 1, 1), frequence_paiement="TRIMESTRIEL")
+        BailTarification.objects.create(bail=bail, date_debut=date(2025, 1, 1), loyer_hc=Decimal("3000"),
+                                        charges=Decimal("300"), taxes=Decimal("250"))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.cle, date=date(2025, 6, 1),
+                               libelle="Entretien", montant=Decimal("1300"))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.cle, date=date(2025, 10, 15),
+                               libelle="Taxe fonciere 2025", montant=Decimal("1100"))
+        from core.pdf_generator import PDFGenerator
+        generateur = PDFGenerator(bail)
+        generateur.generer_regularisation('2025-01-01', '2025-12-31', False)
+        resultat = generateur.resultat_regularisation
+        self.assertEqual(resultat['provisions_charges'], Decimal("1200.00"))  # 4 x 300
+        self.assertEqual(resultat['provisions_taxes'], Decimal("1000.00"))    # 4 x 250
+        self.assertEqual(resultat['provisions'], Decimal("2200.00"))
+        self.assertEqual(resultat['total_reel'], Decimal("2400.00"))
+        self.assertEqual(resultat['solde'], Decimal("200.00"))
 
     def test_regularisation_signale_consommation_sans_prix(self):
         """E-05 : un releve non valorisable doit etre signale, pas ignore."""

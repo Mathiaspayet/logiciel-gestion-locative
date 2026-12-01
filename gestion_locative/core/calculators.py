@@ -15,7 +15,7 @@ class BailCalculator:
     """Classe utilitaire pour les calculs liés aux baux."""
 
     @staticmethod
-    def calculer_provisions_mensuelles(bail, date_debut, date_fin):
+    def calculer_provisions_mensuelles(bail, date_debut, date_fin, champ='charges'):
         """
         Calcule les provisions de charges versées sur une période, avec les tarifs historiques.
 
@@ -27,10 +27,14 @@ class BailCalculator:
         cheval sur deux années de régularisation) est comptée au prorata des
         jours couverts.
 
+        champ='taxes' calcule de la même façon les provisions sur taxes (taxe
+        foncière, TEOM... refacturées au locataire), elles aussi régularisées.
+
         Args:
             bail: Instance de Bail
             date_debut: Date de début de la période
             date_fin: Date de fin de la période
+            champ: 'charges' (par défaut) ou 'taxes'
 
         Returns:
             tuple: (total_provisions, details_list)
@@ -39,6 +43,9 @@ class BailCalculator:
         """
         from .exceptions import TarificationNotFoundError
 
+        if champ not in ('charges', 'taxes'):
+            raise ValueError(f"champ inconnu : {champ}")
+        prefixe = '[Taxes] ' if champ == 'taxes' else ''
         total_provisions = Decimal('0')
         details = []
         trimestriel = bail.frequence_paiement == 'TRIMESTRIEL'
@@ -75,6 +82,7 @@ class BailCalculator:
                 jours_couverts = 0
 
                 for tarif in bail.get_tarifications_for_period(p_start, p_end):
+                    montant_tarif = getattr(tarif, champ)
                     seg_start = max(p_start, tarif.date_debut)
                     seg_end = min(p_end, tarif.date_fin) if tarif.date_fin else p_end
 
@@ -85,19 +93,19 @@ class BailCalculator:
                     jours_couverts += nb_jours_segment
 
                     if nb_jours_segment == nb_jours_periode:
-                        montant_segment = tarif.charges
+                        montant_segment = montant_tarif
                         detail = (
-                            f"{libelle} : {complet} ({tarif.charges}€) "
+                            f"{prefixe}{libelle} : {complet} ({montant_tarif}€) "
                             f"-> {montant_segment:.2f}€"
                         )
                     else:
                         montant_segment = (
-                            tarif.charges * Decimal(nb_jours_segment) / Decimal(nb_jours_periode)
+                            montant_tarif * Decimal(nb_jours_segment) / Decimal(nb_jours_periode)
                         ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
                         detail = (
-                            f"{libelle} : Partiel {nb_jours_segment}/{nb_jours_periode}j "
+                            f"{prefixe}{libelle} : Partiel {nb_jours_segment}/{nb_jours_periode}j "
                             f"du {seg_start.strftime('%d/%m')} au {seg_end.strftime('%d/%m')} "
-                            f"({tarif.charges}€) -> {montant_segment:.2f}€"
+                            f"({montant_tarif}€) -> {montant_segment:.2f}€"
                         )
 
                     details.append(detail)
@@ -112,7 +120,7 @@ class BailCalculator:
                 if jours_couverts < nb_jours_presence:
                     manquants = nb_jours_presence - jours_couverts
                     avertissement = (
-                        f"{libelle} : ATTENTION, {manquants} jour(s) de présence "
+                        f"{prefixe}{libelle} : ATTENTION, {manquants} jour(s) de présence "
                         f"sans tarification, non facturés."
                     )
                     details.append(avertissement)
