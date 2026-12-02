@@ -1,5 +1,20 @@
 # Changelog - Gestion Locative
 
+## [2026-12-02] - Solde de tout compte corrigé + cas de référence
+
+- Solde de tout compte : la dernière période est maintenant celle des
+  quittances (trimestres comptés depuis l'entrée du locataire, et non de
+  janvier à mars...) et le prorata porte sur tout ce qui a été appelé (loyer,
+  charges, taxes et TVA), plus seulement sur le loyer. Détail du dû sur le PDF ;
+  le solde apparaît dans « Documents générés » et est comparé à la regénération.
+- Calcul de prorata ancien et inutilisé supprimé.
+- Cas de référence calculés à la main (calcul en commentaire) : quittance
+  d'entrée, trimestre avec TVA, révision en cours de trimestre, début de
+  période, soldes de tout compte trimestriel et mensuel (157 tests).
+- TVA des baux commerciaux : règle actuelle (20 % sur loyer + charges, pas sur
+  l'acompte de taxe foncière ni sur le solde de régularisation) en attente de
+  confirmation par la comptable.
+
 ## [2026-12-02] - Charges non récupérables (payées par le propriétaire)
 
 - Les « charges fiscales » deviennent les **charges non récupérables** : factures

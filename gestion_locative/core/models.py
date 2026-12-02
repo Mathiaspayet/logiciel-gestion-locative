@@ -1273,6 +1273,8 @@ class DocumentGenere(models.Model):
                 return ('Solde', Decimal(resume['solde']))
             if self.type_document == 'revision_loyer':
                 return ('Nouveau loyer HC', Decimal(resume['nouveau_loyer_hc']))
+            if self.type_document == 'solde_tout_compte':
+                return ('À restituer', Decimal(resume['solde']))
         except (KeyError, ArithmeticError, TypeError, ValueError):
             pass
         return None

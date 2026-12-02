@@ -1,7 +1,6 @@
 """
 Calculateurs pour les opérations complexes de gestion locative.
 """
-import calendar
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import logging
@@ -197,6 +196,16 @@ class BailCalculator:
         }
 
     @staticmethod
+    def debut_periode_paiement(bail, jour):
+        """Premier jour de la période de paiement (mois, ou trimestre compté depuis le mois
+        d'entrée du locataire) qui contient « jour »."""
+        if bail.frequence_paiement != 'TRIMESTRIEL':
+            return date(jour.year, jour.month, 1)
+        depart = date(bail.date_debut.year, bail.date_debut.month, 1)
+        ecart = (jour.year - depart.year) * 12 + (jour.month - depart.month)
+        return depart + relativedelta(months=3 * (ecart // 3))
+
+    @staticmethod
     def fin_periode_paiement(bail, debut_periode):
         """Dernier jour de la période de paiement (mois ou trimestre) qui commence à debut_periode."""
         mois = 3 if bail.frequence_paiement == 'TRIMESTRIEL' else 1
@@ -289,69 +298,6 @@ class BailCalculator:
             'total': loyer + charges + taxes + montant_tva,
             'segments': segments,
             'est_prorata': nb_jours_dus < nb_jours_periode or len(segments) > 1,
-        }
-
-    @staticmethod
-    def calculer_prorata_loyer(bail, date_debut, date_fin, tarif=None):
-        """
-        Calcule le loyer au prorata temporis pour une période donnée.
-
-        Args:
-            bail: Instance de Bail
-            date_debut: Date de début
-            date_fin: Date de fin
-            tarif: Tarification à utiliser (si None, utilise tarif à date_debut)
-
-        Returns:
-            dict: {
-                'montant_periode': Decimal,
-                'nb_jours_periode': int,
-                'nb_jours_presence': int,
-                'loyer_prorata': Decimal
-            }
-        """
-        from .exceptions import TarificationNotFoundError
-
-        if tarif is None:
-            tarif = bail.get_tarification_at(date_debut)
-
-        if not tarif:
-            raise TarificationNotFoundError(date_debut, bail)
-
-        # Déterminer la période de facturation (mois ou trimestre)
-        if bail.frequence_paiement == 'TRIMESTRIEL':
-            # Début du trimestre
-            mois_debut_trim = ((date_debut.month - 1) // 3) * 3 + 1
-            debut_periode = date(date_debut.year, mois_debut_trim, 1)
-
-            # Fin du trimestre
-            m_fin = mois_debut_trim + 2
-            y_fin = date_debut.year
-            if m_fin > 12:
-                m_fin -= 12
-                y_fin += 1
-            last_day = calendar.monthrange(y_fin, m_fin)[1]
-            fin_periode = date(y_fin, m_fin, last_day)
-        else:
-            # Mensuel
-            debut_periode = date(date_debut.year, date_debut.month, 1)
-            last_day = calendar.monthrange(date_debut.year, date_debut.month)[1]
-            fin_periode = date(date_debut.year, date_debut.month, last_day)
-
-        nb_jours_periode = (fin_periode - debut_periode).days + 1
-        nb_jours_presence = (date_fin - date_debut).days + 1
-
-        montant_periode = tarif.loyer_hc
-        loyer_prorata = Decimal(montant_periode) * Decimal(nb_jours_presence) / Decimal(nb_jours_periode)
-        loyer_prorata = loyer_prorata.quantize(Decimal('0.01'))
-
-        logger.debug(f"Prorata loyer {bail}: {nb_jours_presence}/{nb_jours_periode}j = {loyer_prorata}€")
-
-        return {
-            'montant_periode': montant_periode,
-            'nb_jours_periode': nb_jours_periode,
-            'nb_jours_presence': nb_jours_presence,
-            'loyer_prorata': loyer_prorata
         }
 
     @staticmethod

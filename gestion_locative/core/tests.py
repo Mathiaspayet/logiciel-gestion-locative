@@ -1303,7 +1303,7 @@ class DocumentsGeneresTests(ConnecteFixture):
         self.assertEqual(libelles, {"Solde de tout compte au 30/06/2025", "Révision du loyer au 01/01/2026"})
         copie = DocumentGenere.objects.get(type_document='solde_tout_compte')
         html = self.client.post(f'/app/documents-generes/{copie.pk}/regenerer/').content.decode()
-        self.assertIn('refait avec les données actuelles', html)
+        self.assertIn('montants identiques', html)
 
 
 class EauTests(ConnecteFixture):
@@ -1499,6 +1499,79 @@ class ChargesNonRecuperablesTests(ConnecteFixture):
         avec_piece.refresh_from_db()
         self.assertEqual(sans_piece.date_facture, timezone.localdate())
         self.assertEqual(avec_piece.date_facture, date(2024, 3, 1))
+
+
+class CasDeReferenceTests(BaseFixture):
+    """Montants attendus calculés À LA MAIN (calcul écrit en commentaire), pas recopiés du code.
+
+    Bail commercial trimestriel soumis à la TVA, entré le 1er février (trimestres
+    février-avril, mai-juillet...), et bail d'habitation mensuel.
+    Règle de TVA actuelle : 20 % sur loyer + charges (pas sur l'acompte de taxe
+    foncière) ; à revoir avec la comptable.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.commerce = Bail.objects.create(local=self.local, date_debut=date(2025, 2, 1), frequence_paiement="TRIMESTRIEL",
+                                            soumis_tva=True, taux_tva=Decimal("20"), depot_garantie=Decimal("3000"))
+        BailTarification.objects.create(bail=self.commerce, date_debut=date(2025, 2, 1), date_fin=date(2025, 3, 31),
+                                        loyer_hc=Decimal("3000"), charges=Decimal("300"), taxes=Decimal("250"))
+        BailTarification.objects.create(bail=self.commerce, date_debut=date(2025, 4, 1),
+                                        loyer_hc=Decimal("3100"), charges=Decimal("300"), taxes=Decimal("250"))
+        appart = Local.objects.create(immeuble=self.immeuble, numero_porte="2", surface_m2=Decimal("40"))
+        self.habitation = Bail.objects.create(local=appart, date_debut=date(2025, 3, 15), depot_garantie=Decimal("600"))
+        BailTarification.objects.create(bail=self.habitation, date_debut=date(2025, 3, 15),
+                                        loyer_hc=Decimal("600"), charges=Decimal("50"))
+
+    def test_quittance_mensuelle_d_entree(self):
+        # Mars 2025, entrée le 15 : 17 jours sur 31
+        m = BailCalculator.calculer_montants_periode(self.habitation, date(2025, 3, 1))
+        self.assertEqual(m['loyer_hc'], Decimal("329.03"))   # 600 x 17 / 31 = 329,032
+        self.assertEqual(m['charges'], Decimal("27.42"))     # 50 x 17 / 31 = 27,419
+        self.assertEqual(m['total'], Decimal("356.45"))
+
+    def test_trimestre_complet_avec_tva(self):
+        # Trimestre mai-juillet 2025, tarif d'avril : 3100 + 300 + 250 + TVA 20 % de 3400 = 680
+        m = BailCalculator.calculer_montants_periode(self.commerce, date(2025, 5, 1))
+        self.assertEqual((m['debut'], m['fin']), (date(2025, 5, 1), date(2025, 7, 31)))
+        self.assertEqual(m['montant_tva'], Decimal("680.00"))
+        self.assertEqual(m['total'], Decimal("4330.00"))
+
+    def test_revision_en_cours_de_trimestre(self):
+        # Trimestre février-avril 2025 = 89 jours ; 59 j (fév.-mars) à 3000 et 30 j (avril) à 3100
+        m = BailCalculator.calculer_montants_periode(self.commerce, date(2025, 2, 1))
+        self.assertEqual(m['loyer_hc'], Decimal("3033.71"))  # 3000x59/89 + 3100x30/89 = 1988,764 + 1044,944
+        self.assertEqual(m['charges'], Decimal("300.00"))
+        self.assertEqual(m['taxes'], Decimal("250.00"))
+        self.assertEqual(m['montant_tva'], Decimal("666.74"))  # 20 % de 3333,71
+        self.assertEqual(m['total'], Decimal("4250.45"))
+
+    def test_debut_de_periode(self):
+        self.assertEqual(BailCalculator.debut_periode_paiement(self.commerce, date(2025, 3, 15)), date(2025, 2, 1))
+        self.assertEqual(BailCalculator.debut_periode_paiement(self.commerce, date(2026, 1, 31)), date(2025, 11, 1))
+        self.assertEqual(BailCalculator.debut_periode_paiement(self.habitation, date(2025, 6, 10)), date(2025, 6, 1))
+
+    def test_solde_de_tout_compte_trimestriel(self):
+        from core.pdf_generator import PDFGenerator
+        # Sortie le 15/03/2025, trimestre payé en entier (fév.-avril, 89 j) ; dû : 1er fév. au 15 mars = 43 j
+        g = PDFGenerator(self.commerce)
+        g.generer_solde_tout_compte(date(2025, 3, 15), "PAYE_TOTAL", 0, "")
+        r = g.resultat_solde
+        # Dû : loyer 3000x43/89 = 1449,44 ; charges 300x43/89 = 144,94 ; taxes 250x43/89 = 120,79 ;
+        # TVA 20 % de 1594,38 = 318,88 ; total 2034,05
+        self.assertEqual(r['du_jusqu_a_la_sortie'], Decimal("2034.05"))
+        # Payé : 4250,45 (trimestre avec la révision d'avril, voir test précédent)
+        self.assertEqual(r['periode_complete'], Decimal("4250.45"))
+        self.assertEqual(r['impact_derniere_periode'], Decimal("2216.40"))
+        self.assertEqual(r['solde'], Decimal("5216.40"))     # dépôt 3000 + trop-perçu
+
+    def test_solde_de_tout_compte_mensuel_non_paye(self):
+        from core.pdf_generator import PDFGenerator
+        # Sortie le 10/06/2025, juin non payé : 10 j sur 30 -> 200 + 16,67 ; dépôt 600 - 216,67 - 50 de retenue
+        g = PDFGenerator(self.habitation)
+        g.generer_solde_tout_compte(date(2025, 6, 10), "NON_PAYE", 50, "Menage")
+        self.assertEqual(g.resultat_solde['du_jusqu_a_la_sortie'], Decimal("216.67"))
+        self.assertEqual(g.resultat_solde['solde'], Decimal("333.33"))
 
 
 class AmortissementsEtVacancesTests(ConnecteFixture):
