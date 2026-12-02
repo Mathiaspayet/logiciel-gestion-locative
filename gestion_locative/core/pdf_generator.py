@@ -5,7 +5,7 @@ from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import cm
 from reportlab.lib import colors
-from datetime import date, datetime
+from datetime import datetime
 import calendar
 import logging
 from decimal import Decimal, ROUND_HALF_UP
@@ -734,46 +734,40 @@ class PDFGenerator:
         if isinstance(date_sortie, str):
             date_sortie = datetime.strptime(date_sortie, '%Y-%m-%d').date()
 
-        # RÉCUPÉRER LA TARIFICATION À LA DATE DE SORTIE
-        tarif_sortie = self._get_tarif_or_error(date_sortie)
+        # DERNIÈRE PÉRIODE DE PAIEMENT : celle qui contient la date de sortie (mois, ou
+        # trimestre compté depuis l'entrée), calculée comme les quittances : loyer,
+        # charges, taxes et TVA, au prorata des jours jusqu'à la sortie.
+        from copy import copy
+        from .calculators import BailCalculator
 
-        # CALCULS
-        # A. Prorata Loyer (Dernière période)
-        if self.bail.frequence_paiement == 'TRIMESTRIEL':
-            mois_debut_trim = ((date_sortie.month - 1) // 3) * 3 + 1
-            debut_periode = date(date_sortie.year, mois_debut_trim, 1)
-            m_fin = mois_debut_trim + 2
-            y_fin = date_sortie.year
-            if m_fin > 12:
-                m_fin -= 12
-                y_fin += 1
-            last_day = calendar.monthrange(y_fin, m_fin)[1]
-            fin_periode = date(y_fin, m_fin, last_day)
-        else:
-            debut_periode = date(date_sortie.year, date_sortie.month, 1)
-            last_day = calendar.monthrange(date_sortie.year, date_sortie.month)[1]
-            fin_periode = date(date_sortie.year, date_sortie.month, last_day)
+        debut_periode = BailCalculator.debut_periode_paiement(self.bail, date_sortie)
+        bail_complet, bail_sorti = copy(self.bail), copy(self.bail)
+        bail_complet.date_fin = None          # ce qu'une quittance de toute la période demande
+        bail_sorti.date_fin = date_sortie     # ce qui est dû jusqu'au jour de la sortie
+        complet = BailCalculator.calculer_montants_periode(bail_complet, debut_periode)
+        du = BailCalculator.calculer_montants_periode(bail_sorti, debut_periode)
+        detail_du = (f"loyer {format_euro(du['loyer_hc'])} + charges {format_euro(du['charges'])}"
+                     + (f" + taxes {format_euro(du['taxes'])}" if du['taxes'] else "")
+                     + (f" + TVA {format_euro(du['montant_tva'])}" if du['montant_tva'] else ""))
+        periode = f"du {du['debut'].strftime('%d/%m')} au {du['fin'].strftime('%d/%m/%Y')}"
 
-        nb_jours_periode = (fin_periode - debut_periode).days + 1
-        nb_jours_presence = (date_sortie - debut_periode).days + 1
-
-        montant_periode = tarif_sortie.loyer_hc
-        loyer_prorata = (
-            montant_periode * Decimal(nb_jours_presence) / Decimal(nb_jours_periode)
-        ).quantize(CENTIME, rounding=ROUND_HALF_UP)
-
-        # Impact financier du loyer
+        # Impact financier de la dernière période
         if statut_loyer == "NON_PAYE":
-            impact_loyer = -loyer_prorata
-            lbl_loyer = f"Loyer dû au prorata ({nb_jours_presence}/{nb_jours_periode}j)"
+            impact_loyer = -du['total']
+            lbl_loyer = f"Dû {periode} ({du['nb_jours_dus']}/{du['nb_jours_periode']} j)"
         else:
-            trop_percu = montant_periode - loyer_prorata
-            impact_loyer = trop_percu
-            lbl_loyer = f"Remboursement trop-perçu loyer (Sortie le {date_sortie.strftime('%d/%m')})"
+            impact_loyer = complet['total'] - du['total']
+            lbl_loyer = (f"Trop-perçu : période payée jusqu'au {complet['fin'].strftime('%d/%m/%Y')}, "
+                         f"sortie le {date_sortie.strftime('%d/%m')}")
 
         # C. Calcul Final
         depot = self.bail.depot_garantie
         solde_final = depot + impact_loyer - Decimal(str(montant_retenues or 0))
+        self.resultat_solde = {
+            'periode_du': du['debut'], 'periode_au': complet['fin'], 'du_jusqu_a_la_sortie': du['total'],
+            'periode_complete': complet['total'], 'impact_derniere_periode': impact_loyer,
+            'depot_garantie': depot, 'solde': solde_final,
+        }
 
         # GÉNÉRATION PDF
         buffer = BytesIO()
@@ -806,7 +800,9 @@ class PDFGenerator:
             y -= 1*cm
 
         draw_line("Crédit : Dépôt de garantie initial", depot)
-        draw_line(lbl_loyer, impact_loyer)
+        draw_line(lbl_loyer[:70], impact_loyer)
+        self.p.setFont("Helvetica-Oblique", 8)
+        self.p.drawString(3*cm, y+0.6*cm, f"(Dû {periode} : {detail_du})"[:120])
 
         if montant_retenues > 0:
             draw_line("Débit : Retenues / Dégradations", -montant_retenues)

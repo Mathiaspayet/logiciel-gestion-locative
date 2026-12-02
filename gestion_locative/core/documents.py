@@ -152,8 +152,12 @@ def produire_document(params, enregistrer_regularisation=False):
             statut = str(params.get('statut_loyer') or '')
             description = str(params.get('desc_retenues') or '')
             pdf = generateur.generer_solde_tout_compte(date_sortie, statut, float(retenues), description)
+            calcul = generateur.resultat_solde
             resume = {'date_sortie': date_sortie.isoformat(), 'statut_loyer': statut,
-                      'retenues': _montant(retenues), 'motif_retenues': description}
+                      'retenues': _montant(retenues), 'motif_retenues': description,
+                      'du_jusqu_a_la_sortie': _montant(calcul['du_jusqu_a_la_sortie']),
+                      'impact_derniere_periode': _montant(calcul['impact_derniere_periode']),
+                      'solde': _montant(calcul['solde'])}
             etiquette = date_sortie.isoformat()
 
         else:  # revision_loyer
@@ -270,8 +274,7 @@ def regenerer(copie):
     """Refait un document conservé avec les données du moment.
 
     Returns:
-        tuple (DocumentGenere, montants_modifies) ; montants_modifies vaut None
-        quand le document n'a pas de montants calculés (solde de tout compte).
+        tuple (DocumentGenere, montants_modifies)
     Raises:
         ErreurDocument (la copie existante est alors gardée telle quelle)
     """
@@ -280,6 +283,4 @@ def regenerer(copie):
         params, enregistrer_regularisation=bool(params.get('enregistrer_regularisation')))
     avant = copie.resume
     copie = conserver(params, document, source=copie.source)
-    if params['type'] == 'solde_tout_compte':
-        return copie, None
     return copie, avant != copie.resume
