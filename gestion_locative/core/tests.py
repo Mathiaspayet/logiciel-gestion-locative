@@ -1305,6 +1305,120 @@ class DocumentsGeneresTests(ConnecteFixture):
         self.assertIn('refait avec les données actuelles', html)
 
 
+class EauTests(ConnecteFixture):
+    """Eau au compteur réel : prix tiré des factures, relevés irréguliers, reste au local sans compteur."""
+
+    def setUp(self):
+        super().setUp()
+        # self.local = appartement A ; B = appartement ; P = commerce sans compteur (paie le reste)
+        self.b = Local.objects.create(immeuble=self.immeuble, numero_porte="B", surface_m2=Decimal("40"))
+        self.p = Local.objects.create(immeuble=self.immeuble, numero_porte="P", surface_m2=Decimal("80"),
+                                      type_local='COMMERCE')
+        self.eau = CleRepartition.objects.create(immeuble=self.immeuble, nom="Eau", mode_repartition='CONSOMMATION',
+                                                 prix_unitaire=Decimal("3"), local_du_reste=self.p)
+        # Factures décalées par rapport à l'année : 1 m³/j à 4 €, puis 2 m³/j à 5 €, puis 1 m³/j à 5 €
+        for debut, fin, m3, montant in [(date(2024, 10, 1), date(2025, 3, 31), 182, 728),
+                                        (date(2025, 4, 1), date(2025, 9, 30), 366, 1830),
+                                        (date(2025, 10, 1), date(2026, 3, 31), 182, 910)]:
+            Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.eau, date=fin, libelle="Eau",
+                                   montant=Decimal(montant), date_debut=debut, date_fin=fin, volume_m3=Decimal(m3))
+        # A : relevés irréguliers, 0,25 m³/j ; le 2e relevé sans date de début (suite du premier)
+        Consommation.objects.create(local=self.local, cle_repartition=self.eau, date_debut=date(2024, 12, 31),
+                                    date_releve=date(2025, 6, 30), index_debut=Decimal("100"),
+                                    index_fin=Decimal("145.25"))
+        Consommation.objects.create(local=self.local, cle_repartition=self.eau, date_releve=date(2025, 12, 31),
+                                    index_debut=Decimal("145.25"), index_fin=Decimal("191.25"))
+        # B : un seul relevé jusqu'au 30/09 (0,2 m³/j) ; ensuite estimé
+        Consommation.objects.create(local=self.b, cle_repartition=self.eau, date_debut=date(2025, 1, 1),
+                                    date_releve=date(2025, 9, 30), index_debut=Decimal("0"),
+                                    index_fin=Decimal("54.4"))
+
+    def calcul(self):
+        from core.eau import CalculEau
+        return CalculEau(self.eau, date(2025, 1, 1), date(2025, 12, 31))
+
+    def test_prix_reel_reste_et_alertes(self):
+        calcul = self.calcul()
+        # 2025 : 90 j x 1 m³ (4 €) + 183 j x 2 m³ (5 €) + 92 j x 1 m³ (5 €)
+        self.assertEqual(round(calcul.volume_general, 6), Decimal("548"))
+        self.assertEqual(round(calcul.cout_total, 6), Decimal("2650"))
+        self.assertEqual(calcul.prix_affiche(), Decimal("4.8358"))
+        self.assertEqual(round(calcul.m3_local(self.local), 6), Decimal("91.25"))
+        # B : 272 j relevés + 92 j estimés après le 30/09 + le 1er janvier (avant son relevé)
+        self.assertEqual(round(calcul.m3_local(self.b), 6), Decimal("73.0"))
+        self.assertEqual(round(calcul.m3_reste(), 6), Decimal("383.75"))
+        lignes = {(l['local'].numero_porte, l['reste']): l for l in calcul.repartition()}
+        self.assertEqual(lignes[("B", False)]['jours_estimes'], 93)
+        # Tout le coût de l'année est réparti, à l'arrondi près
+        total = sum(l['montant'] for l in lignes.values())
+        self.assertLessEqual(abs(total - Decimal("2650")), Decimal("0.03"))
+        self.assertTrue(any("Porte B : dernier relevé le 30/09/2025" in a for a in calcul.alertes))
+        # Reste par jour 1,55 m³ d'avril à septembre contre 0,55 sinon : signalé (fuite ou été)
+        self.assertTrue(any("inhabituel du 01/04/2025 au 30/09/2025" in a for a in calcul.alertes))
+
+    def test_facture_manquante(self):
+        Depense.objects.filter(date_debut=date(2025, 10, 1)).delete()
+        calcul = self.calcul()
+        self.assertTrue(any("Pas de facture d'eau du 01/10/2025 au 31/12/2025" in a for a in calcul.alertes))
+        # Le reste n'est compté que sur les jours couverts par une facture (01/01 - 30/09)
+        self.assertEqual(round(calcul.m3_reste(), 6), Decimal("333.15"))
+
+    def test_sous_compteurs_plus_hauts_que_le_compteur_general(self):
+        Consommation.objects.create(local=self.b, cle_repartition=self.eau, date_releve=date(2025, 12, 31),
+                                    index_debut=Decimal("54.4"), index_fin=Decimal("2000"))
+        calcul = self.calcul()
+        self.assertEqual(calcul.m3_reste(), 0)
+        self.assertTrue(any("dépassent le compteur général" in a for a in calcul.alertes))
+
+    def test_regularisation_appartement_et_commerce(self):
+        from core.pdf_generator import PDFGenerator
+        bail_a = Bail.objects.create(local=self.local, date_debut=date(2025, 7, 1))
+        BailTarification.objects.create(bail=bail_a, date_debut=date(2025, 7, 1), loyer_hc=Decimal("500"),
+                                        charges=Decimal("0"))
+        bail_p = Bail.objects.create(local=self.p, date_debut=date(2020, 1, 1), frequence_paiement="TRIMESTRIEL")
+        BailTarification.objects.create(bail=bail_p, date_debut=date(2020, 1, 1), loyer_hc=Decimal("3000"),
+                                        charges=Decimal("0"))
+        prix = self.calcul().prix
+        generateur = PDFGenerator(bail_a)
+        generateur.generer_regularisation('2025-01-01', '2025-12-31', False)
+        # A présent du 01/07 au 31/12 : 184 j x 0,25 = 46 m³ au prix réel de l'année
+        self.assertEqual(generateur.resultat_regularisation['total_reel'],
+                         (Decimal("46") * prix).quantize(Decimal("0.01")))
+        generateur = PDFGenerator(bail_p)
+        generateur.generer_regularisation('2025-01-01', '2025-12-31', False)
+        self.assertEqual(generateur.resultat_regularisation['total_reel'],
+                         (Decimal("383.75") * prix).quantize(Decimal("0.01")))
+
+    def test_onglets_formulaires_et_validation(self):
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/tab/consommations/?annee=2025').content.decode()
+        self.assertIn('Prix réel du m³', html)
+        self.assertIn('4,8358', html)
+        self.assertIn('payé par la porte P', html)
+        # Onglet Charges : les factures d'eau sont réparties aux compteurs, pas « non réparties »
+        from core.charges import charges_de_l_annee
+        resultat = charges_de_l_annee(self.immeuble, 2025)
+        self.assertEqual(resultat['total_non_reparti'], 0)
+        parts = {l['local'].numero_porte: l['consommations'] for l in resultat['par_local']}
+        self.assertLessEqual(abs(sum(parts.values()) - Decimal("2650")), Decimal("0.03"))
+        # Relevé pré-rempli à partir du précédent
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/consommations/creer/'
+                               f'?local={self.b.pk}&cle={self.eau.pk}').content.decode()
+        self.assertIn('value="2025-09-30"', html)
+        self.assertIn('value="54.40"', html)
+        # Facture d'eau : période obligatoire ; clé au mode consommation
+        depense = Depense(immeuble=self.immeuble, cle_repartition=self.eau, date=date(2026, 1, 1), libelle="x",
+                          montant=Decimal("10"), volume_m3=Decimal("2"))
+        with self.assertRaises(ValidationError):
+            depense.full_clean()
+        generales = CleRepartition.objects.create(immeuble=self.immeuble, nom="Generales")
+        depense.cle_repartition, depense.date_debut, depense.date_fin = generales, date(2025, 1, 1), date(2025, 2, 1)
+        with self.assertRaises(ValidationError):
+            depense.full_clean()
+        generales.local_du_reste = self.p
+        with self.assertRaises(ValidationError):
+            generales.full_clean()
+
+
 class AmortissementsEtVacancesTests(ConnecteFixture):
 
     def test_amortissement(self):
@@ -1621,7 +1735,7 @@ class McpConnexionTests(McpFixture):
             "preparer_point_comptable", "noter_point_comptable",
             "lister_telechargements_chrome", "importer_telechargements_chrome", "preparer_depot_comptable",
             "decrire_donnees", "lister_objets", "enregistrer_objet", "supprimer_objet",
-            "lire_charges",
+            "lire_charges", "lire_eau",
         })
 
     def test_renouvellement_du_jeton(self):
@@ -1715,6 +1829,16 @@ class McpOutilsTests(McpFixture):
         self.assertEqual(charges["depenses"][0]["part_du_local"], "250.00")
         erreur, message = self.outil(self.jeton, "lire_charges", immeuble_id=self.immeuble.pk, local_id=9999)
         self.assertTrue(erreur)
+
+        eau = CleRepartition.objects.create(immeuble=self.immeuble, nom="Eau", mode_repartition='CONSOMMATION')
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=eau, date=date(2025, 12, 31), libelle="Eau",
+                               montant=Decimal("365"), date_debut=date(2025, 1, 1), date_fin=date(2025, 12, 31),
+                               volume_m3=Decimal("100"))
+        erreur, resultat = self.outil(self.jeton, "lire_eau", immeuble_id=self.immeuble.pk, annee=2025)
+        self.assertFalse(erreur, resultat)
+        cle = resultat["cles"][0]
+        self.assertEqual((cle["prix_m3"], cle["compteur_general_m3"]), ("3.6500", "100.00"))
+        self.assertTrue(any("attribué à aucun local" in a for a in cle["alertes"]))
 
         erreur, message = self.outil(self.jeton, "lire_bail", bail_id=9999)
         self.assertTrue(erreur)

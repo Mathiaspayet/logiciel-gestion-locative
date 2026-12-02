@@ -1,5 +1,25 @@
 # Changelog - Gestion Locative
 
+## [2026-12-02] - Eau au compteur réel : prix du m³ tiré des factures
+
+- Facture d'eau = dépense de la clé « Eau » avec sa période et ses m³ au
+  compteur général (nouveau champ « Volume facturé ») : le prix réel du m³ est
+  calculé (montant TTC abonnement compris ÷ m³), plus de prix arbitraire.
+- `core/eau.py` : calcul jour par jour. Factures et relevés n'ont pas besoin de
+  tomber aux mêmes dates ; relevés irréguliers étalés entre deux relevés,
+  estimés (et signalés) après le dernier.
+- Reste = compteur général − sous-compteurs, facturé au « local qui paie le
+  reste » choisi dans la clé (ex. un commerce sans compteur).
+- Alertes : relevé à faire, période sans facture, sous-compteurs supérieurs au
+  compteur général, reste inhabituel (fuite ?).
+- Régularisation : m³ du local (et reste) au prix réel de la période ; onglet
+  Charges cohérent (factures d'eau « aux compteurs », plus « non réparties »).
+  Une clé sans facture avec m³ garde le prix fixe.
+- Onglet « Eau & compteurs » de l'immeuble : prix réel, factures, part de chaque
+  local, bouton « + Relevé » pré-rempli avec le relevé précédent, « + Facture ».
+- Connecteur : `classer_facture` accepte `volume_m3` ; nouvel outil `lire_eau`.
+- Migration 0025 ; 5 tests (147 au total).
+
 ## [2026-12-01] - Documents générés : copie gardée, regénérer, supprimer
 
 - Chaque document fabriqué pour un bail (quittance, avis d'échéance,

@@ -402,6 +402,13 @@ class PDFGenerator:
             )
         ).select_related('cle_repartition').distinct()
 
+        # Eau au compteur réel (core/eau.py) : ses factures sont réparties par les
+        # compteurs plus bas, jamais par des quote-parts.
+        from . import eau
+        cles_eau = [c for c in self.bail.local.immeuble.cles_repartition.filter(mode_repartition='CONSOMMATION')
+                    if eau.utilise_le_compteur_reel(c)]
+        depenses = [d for d in depenses if d.cle_repartition_id not in {c.pk for c in cles_eau}]
+
         # Pré-charger les quote-parts pour le local concerné (évite N+1 queries dans la boucle)
         from .models import QuotePart
         local_quote_parts = {
@@ -516,10 +523,37 @@ class PDFGenerator:
                 Q(date_releve__range=[date_debut, date_fin]) |
                 Q(date_debut__lte=date_fin, date_releve__gte=date_debut)
             )
-        ).select_related('cle_repartition').distinct()
+        ).select_related('cle_repartition').exclude(cle_repartition__in=cles_eau).distinct()
 
         details_calculs.append("")
         details_calculs.append("--- DÉTAIL CONSOMMATIONS ---")
+
+        # Eau au compteur réel : m³ du local (et reste du compteur général pour le
+        # local qui le paie) x prix réel du m³ de la période, d'après les factures.
+        for cle in cles_eau:
+            calcul = eau.CalculEau(cle, date_debut, date_fin)
+            details_calculs.append(
+                f"[Eau] {cle.nom} : {len(calcul.factures)} facture(s), compteur général "
+                f"{calcul.volume_general:.2f} m3 pour {format_euro(calcul.cout_total)} "
+                f"-> prix réel {calcul.prix_affiche()} €/m3"
+                + (" (prix fixe de la clé)" if calcul.prix_fixe else ""))
+            details_calculs.append(f"  > Présence comptée : du {debut_occup} au {fin_occup}")
+            for alerte in calcul.alertes:
+                details_calculs.append(f"  > ATTENTION : {alerte}")
+                logger.warning("%s - %s", self.bail, alerte)
+            if debut_occup > fin_occup:
+                continue
+            for libelle, m3, montant in calcul.part_du_local(self.bail.local, debut_occup, fin_occup):
+                if montant is None:
+                    details_calculs.append(f"  > {libelle} : {m3} m3 NON FACTURE (prix du m3 inconnu)")
+                    continue
+                details_calculs.append(f"  > {libelle} : {m3} m3 x {calcul.prix_affiche()} = {format_euro(montant)}")
+                total_part_locataire += montant
+                y = self._check_and_new_page(y)
+                self.p.drawString(2*cm, y, f"{libelle} : {m3} m³"[:75])
+                self.p.drawString(12*cm, y, f"{calcul.prix_affiche()} €/m³")
+                self.p.drawString(16*cm, y, format_euro(montant))
+                y -= 0.6*cm
 
         for conso in consommations:
             cle = conso.cle_repartition

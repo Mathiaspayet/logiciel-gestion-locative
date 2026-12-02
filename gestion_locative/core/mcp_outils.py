@@ -440,6 +440,53 @@ def lire_charges(utilisateur, immeuble_id, annee=None, local_id=None):
 
 
 @outil(
+    "lire_eau", "Eau : prix réel du m³ et part de chaque local",
+    "Pour une clé au mode consommation (eau) et une année : factures d'eau (période, m³ du compteur "
+    "général, montant, prix du m³), prix réel moyen de l'année (montant ÷ m³, abonnement compris), m³ "
+    "et montant de chaque local relevé (consommation étalée jour par jour entre ses relevés, estimée "
+    "après le dernier relevé), reste du compteur général (facturé à local_du_reste de la clé) et "
+    "alertes : relevé à faire, facture manquante, sous-compteurs supérieurs au compteur général, "
+    "fuite possible. Sans cle_id : toutes les clés au mode consommation de l'immeuble.",
+    {"immeuble_id": ENTIER, "annee": ENTIER, "cle_id": ENTIER}, requis=("immeuble_id",), lecture_seule=True,
+)
+def lire_eau(utilisateur, immeuble_id, annee=None, cle_id=None):
+    from . import eau
+
+    immeuble = _immeuble(immeuble_id)
+    annee = annee or timezone.localdate().year
+    if not 1990 <= annee <= 2100:
+        raise ErreurOutil("annee : valeur invalide.")
+    cles = immeuble.cles_repartition.filter(mode_repartition='CONSOMMATION')
+    if cle_id is not None:
+        cles = cles.filter(pk=cle_id)
+        if not cles:
+            raise ErreurOutil(f"Clé {cle_id} introuvable (ou pas au mode consommation) dans cet immeuble.")
+    resultat = []
+    for cle in cles:
+        if not eau.utilise_le_compteur_reel(cle):
+            resultat.append({"cle_id": cle.pk, "cle": cle.nom, "prix_reel": False, "prix_fixe": cle.prix_unitaire,
+                             "note": "Aucune facture avec ses m³ : relevés valorisés au prix fixe de la clé."})
+            continue
+        calcul = eau.CalculEau(cle, datetime.date(annee, 1, 1), datetime.date(annee, 12, 31))
+        resultat.append({
+            "cle_id": cle.pk, "cle": cle.nom, "prix_reel": True,
+            "compteur_general_m3": round(calcul.volume_general, 2),
+            "montant_factures_annee": round(calcul.cout_total, 2),
+            # Le prix du m³ garde 4 décimales (les montants sont arrondis au centime)
+            "prix_m3": str(calcul.prix_affiche()) if calcul.prix is not None else None,
+            "factures": [{"depense_id": f["depense"].pk, "du": f["depense"].date_debut, "au": f["depense"].date_fin,
+                          "m3": f["m3"], "montant": f["montant"], "prix_m3": str(f["prix_m3"]),
+                          "m3_dans_l_annee": f["m3_dans_periode"]} for f in calcul.factures],
+            "locaux": [{"local_id": l["local"].pk if l["local"] else None,
+                        "porte": l["local"].numero_porte if l["local"] else None,
+                        "reste_du_compteur_general": l["reste"], "m3": l["m3"], "montant": l["montant"],
+                        "jours_estimes": l["jours_estimes"]} for l in calcul.repartition()],
+            "alertes": calcul.alertes,
+        })
+    return {"immeuble": {"id": immeuble.pk, "nom": immeuble.nom}, "annee": annee, "cles": resultat}
+
+
+@outil(
     "lister_alertes", "Ce qui demande une action",
     "Liste les points à traiter : jours sans tarification, révisions de loyer possibles (tarification "
     "en vigueur depuis plus d'un an avec un indice), locataires sans e-mail, régularisations non "
@@ -816,7 +863,10 @@ def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
     "la facture a été payée depuis le compte personnel et non le compte de la gestion (signalé au "
     "comptable ; en cas de doute et sans habitude connue du fournisseur, le demander). Refuse une "
     "dépense ou charge identique déjà enregistrée, sauf confirmer_doublon=true (après accord de la "
-    "personne).",
+    "personne). Facture d'eau : destination depense, clé de l'eau (mode consommation), date_debut et "
+    "date_fin = période de consommation facturée, volume_m3 = m³ du compteur général sur cette période "
+    "(différence d'index), montant = total TTC abonnement compris : le prix réel du m³ en est déduit "
+    "(voir lire_eau).",
     {
         "piece_id": ENTIER, "immeuble_id": ENTIER,
         "fournisseur": {"type": "string", "description": "Nom court du fournisseur, ex. « EDF »."},
@@ -828,6 +878,7 @@ def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
         "cle_repartition_id": ENTIER,
         "montant_a_repartir": NOMBRE,
         "date_debut": DATE, "date_fin": DATE,
+        "volume_m3": {"type": "number", "description": "Facture d'eau : m³ du compteur général sur la période."},
         "type_charge_fiscale": {"type": "string", "enum": TYPES_CHARGE_FISCALE},
         "montant_deductible": NOMBRE,
         "annee_fiscale": ENTIER,
@@ -843,7 +894,7 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
                     cle_repartition_id=None, montant_a_repartir=None, date_debut=None, date_fin=None,
                     type_charge_fiscale=None, montant_deductible=None, annee_fiscale=None,
                     reference_fournisseur='', notes_fournisseur=None, payee_compte_perso=False, archiver=True,
-                    confirmer_doublon=False):
+                    confirmer_doublon=False, volume_m3=None):
     piece = _piece(piece_id)
     if piece.statut != 'A_TRAITER':
         raise ErreurOutil(f"Cette pièce est déjà « {piece.get_statut_display()} » : {piece.resultat}")
@@ -901,6 +952,7 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
                           montant=a_repartir,
                           date_debut=_date_iso(date_debut, "date_debut") if date_debut else None,
                           date_fin=_date_iso(date_fin, "date_fin") if date_fin else None,
+                          volume_m3=_montant(volume_m3, "volume_m3") if volume_m3 is not None else None,
                           payee_compte_perso=payee_compte_perso)
         depense.justificatif.name = piece.fichier.name
         _valider(depense)

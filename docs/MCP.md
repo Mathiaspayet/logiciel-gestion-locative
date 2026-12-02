@@ -58,6 +58,7 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 | `lire_bail` | un bail : occupants (e-mail, téléphone), tarifications, régularisations |
 | `lire_finances` | dépenses, charges fiscales et bilan fiscal d'une année |
 | `lire_charges` | charges d'une année : totaux par clé, non réparti, part de chaque local (comme l'onglet Charges) |
+| `lire_eau` | eau d'une année : prix réel du m³ (d'après les factures), part de chaque local, reste du compteur général, alertes |
 | `lister_alertes` | tarifs manquants, révisions possibles, locataires sans e-mail… |
 | `preparer_document` | quittance, avis d'échéance, régularisation, courrier de révision (PDF) |
 | `explorer_archives` | parcourir les dossiers des archives du NAS (lecture seule) |
@@ -108,6 +109,26 @@ envoyées par e-mail : on peut l'y ouvrir, la **regénérer** avec les données 
 moment (après une correction) ou la supprimer. Le même document refait remplace
 l'ancienne copie. Pour un simple calcul de vérification, Claude passe
 `conserver=false`.
+
+## Eau au compteur réel
+
+Pour une clé au mode « consommation » (ex. « Eau »), le prix du m³ vient des
+factures dès qu'elles portent leurs m³ :
+
+1. Chaque facture d'eau est une dépense de cette clé avec sa **période**
+   (début, fin), son **montant TTC total** (abonnement compris) et le
+   **volume en m³** du compteur général (champ « Volume facturé »). Claude le
+   fait avec `classer_facture` (paramètre `volume_m3`).
+2. Les relevés des sous-compteurs (onglet **Eau & compteurs** de l'immeuble,
+   bouton « + Relevé », pré-rempli avec le relevé précédent) peuvent être faits
+   à n'importe quelle date : la consommation est étalée jour par jour entre
+   deux relevés, et estimée (signalée) après le dernier.
+3. Prix réel = montant ÷ m³ des factures, jour par jour sur l'année.
+   **Reste** = compteur général − sous-compteurs : facturé au « local qui paie
+   le reste » de la clé (bouton « Réglages » de la clé).
+4. La régularisation d'un bail compte les m³ du local (et le reste pour le
+   local qui le paie) au prix réel de la période. Une clé sans facture avec m³
+   garde l'ancien prix fixe.
 
 ## Factures photographiées
 

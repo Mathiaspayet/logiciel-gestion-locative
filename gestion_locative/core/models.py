@@ -412,10 +412,23 @@ class CleRepartition(models.Model):
     immeuble = models.ForeignKey(Immeuble, on_delete=models.CASCADE, related_name='cles_repartition')
     nom = models.CharField(max_length=100, help_text="Ex: Charges Générales, Eau Froide, Taxe Ordures Ménagères")
     mode_repartition = models.CharField(max_length=20, choices=MODE_CHOICES, default='TANTIEMES', verbose_name="Mode de calcul")
-    prix_unitaire = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True, verbose_name="Prix Unitaire (si consommation)", help_text="Ex: Prix du m3 d'eau")
-    
+    prix_unitaire = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True, verbose_name="Prix Unitaire (si consommation)", help_text="Ex: Prix du m3 d'eau. Inutile dès que les factures d'eau portent leurs m³ : le prix réel est alors calculé.")
+    # Eau au compteur réel (core/eau.py) : compteur général moins les sous-compteurs
+    local_du_reste = models.ForeignKey(
+        'Local', on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+        verbose_name="Local qui paie le reste",
+        help_text="Consommation du compteur général non relevée par les sous-compteurs (local sans "
+                  "compteur, parties communes, fuites) : facturée à ce local.")
+
     def __str__(self):
         return f"{self.nom} ({self.immeuble.nom})"
+
+    def clean(self):
+        if self.local_du_reste_id:
+            if self.mode_repartition != 'CONSOMMATION':
+                raise ValidationError({'local_du_reste': "Seulement pour une clé au mode consommation."})
+            if self.immeuble_id and self.local_du_reste.immeuble_id != self.immeuble_id:
+                raise ValidationError({'local_du_reste': "Ce local n'appartient pas à cet immeuble."})
 
     class Meta:
         verbose_name = "Clé de répartition"
@@ -458,6 +471,11 @@ class Depense(models.Model):
     payee_compte_perso = models.BooleanField(
         default=False, verbose_name="Payée depuis le compte personnel",
         help_text="Signalé au comptable dans le point trimestriel.")
+    # Facture d'eau (clé au mode consommation) : m³ du compteur général sur la période
+    volume_m3 = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, verbose_name="Volume facturé (m³)",
+        help_text="Facture d'eau : m³ du compteur général sur la période de la facture. Le prix réel "
+                  "du m³ en est déduit (montant ÷ m³).")
 
     def __str__(self):
         return f"{self.date} - {self.libelle} ({self.montant}€)"
@@ -474,6 +492,15 @@ class Depense(models.Model):
             )
         if self.date_debut and self.date_fin and self.date_fin < self.date_debut:
             erreurs['date_fin'] = "La fin de période doit suivre son début."
+        if self.volume_m3 is not None:
+            if self.volume_m3 <= 0:
+                erreurs['volume_m3'] = "Le volume doit être positif."
+            if not (self.date_debut and self.date_fin):
+                erreurs['date_debut'] = "Facture d'eau : indiquer la période couverte (début et fin)."
+            if self.cle_repartition_id and self.cle_repartition.mode_repartition != 'CONSOMMATION':
+                erreurs['cle_repartition'] = "Facture d'eau : choisir une clé au mode consommation."
+            if not self.cle_repartition_id:
+                erreurs['cle_repartition'] = "Facture d'eau : choisir la clé de l'eau (mode consommation)."
         if erreurs:
             raise ValidationError(erreurs)
 
