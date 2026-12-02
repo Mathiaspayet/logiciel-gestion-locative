@@ -129,6 +129,10 @@ def produire_document(params, enregistrer_regularisation=False):
             date_fin = _date(params.get('date_fin'), 'date_fin')
             if date_fin < date_debut:
                 raise ErreurDocument("date_fin doit suivre date_debut.")
+            if bail.type_charges == 'FORFAIT':
+                raise ErreurDocument(
+                    "Ce bail est au forfait de charges : il n'y a pas de régularisation (le forfait est "
+                    "définitif). Pour régulariser, passer le bail en « provision sur charges ».")
             pdf = generateur.generer_regularisation(date_debut, date_fin, enregistrer_regularisation)
             resultat = generateur.resultat_regularisation
             resume = {
@@ -142,6 +146,11 @@ def produire_document(params, enregistrer_regularisation=False):
                 'sens': 'le locataire doit payer' if resultat['solde'] > 0 else 'à rembourser au locataire',
                 'enregistree_dans_l_historique': enregistrer_regularisation,
             }
+            modifie = getattr(generateur, 'solde_regle_modifie', None)
+            if modifie:
+                resume['attention'] = (
+                    f"Cette régularisation était marquée payée avec un solde de {_montant(modifie[0])} € ; "
+                    f"le nouveau solde est {_montant(modifie[1])} € : l'écart reste à régler (noté dans la fiche).")
             etiquette = f"{date_debut.isoformat()}_{date_fin.isoformat()}"
 
         elif type_document == 'solde_tout_compte':

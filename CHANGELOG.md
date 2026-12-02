@@ -1,5 +1,45 @@
 # Changelog - Gestion Locative
 
+## [2026-12-02] - Revue complète des calculs d'argent
+
+Relecture ligne à ligne de tous les calculs, puis contrôle indépendant
+(`core/tests_controle.py`) : chaque calcul est refait jour par jour, en
+fractions exactes, et comparé à l'application sur des milliers de situations
+tirées au hasard. Défauts trouvés et corrigés :
+
+- **Relevés de compteur au prix fixe** : un relevé était facturé en entier au
+  locataire, même présent une partie seulement de la période du relevé (deux
+  locataires successifs payaient chacun tout le relevé). Désormais au prorata
+  des jours de présence. Un relevé sans date de début n'est compté que si le
+  locataire était présent le jour du relevé.
+- **Provisions de la régularisation** : arrondies tarif par tarif, elles
+  pouvaient différer d'un centime des quittances quand le loyer change en cours
+  de période. Même arithmétique partout maintenant : somme exacte, une division,
+  un arrondi par période ; les provisions d'une année sont exactement les
+  montants des quittances.
+- **Loyers annuels d'un bail trimestriel** (bilan fiscal, rendement) : calculés
+  par mois civil, ils s'écartaient de quelques euros des quittances pour un
+  trimestre entamé. Ils reprennent le calcul des quittances.
+- **Capital restant dû** : calculé par une formule approchée, il différait du
+  tableau d'amortissement (centimes à dizaines de centimes) et retardait d'une
+  échéance pour un prêt démarré un 29, 30 ou 31. Il est lu dans l'échéancier.
+  La dernière échéance solde exactement le capital.
+- **Régularisation d'un bail au forfait** : refusée (un forfait ne se
+  régularise pas).
+- **Régularisation déjà payée puis recalculée** : l'ancien solde et l'écart à
+  régler sont notés dans la fiche et signalés.
+- **Taux d'occupation** : une vacance en cours n'est plus comptée jusqu'au
+  31 décembre ; deux vacances qui se chevauchent ne comptent plus double.
+- **Eau** : calcul en fractions exactes (aucune perte d'arrondi en cours de
+  route). **Onglet Charges** : relevé à cheval sur deux années au prorata.
+- Annexe du décompte : longues lignes repliées ; montants TTC et HT indiqués
+  pour un bail soumis à la TVA.
+
+Contrôles permanents : 15 contrôles aléatoires (quittances, provisions, loyers,
+régularisation, eau, crédits, solde de tout compte, périodes, TVA du trimestre,
+révision, bilan fiscal, onglet Charges) et 6 cas calculés à la main ; suite
+vérifiée sous Python 3.11 comme le serveur.
+
 ## [2026-12-02] - TVA des baux commerciaux dans la régularisation
 
 - Règle confirmée : sur un bail soumis à la TVA, la TVA porte sur le loyer et

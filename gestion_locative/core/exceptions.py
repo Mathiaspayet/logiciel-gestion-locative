@@ -21,7 +21,8 @@ class TarificationNotFoundError(Exception):
         if bail:
             message += f" (Bail: {bail})"
 
-        message += " Veuillez créer une tarification dans l'admin avant de générer ce document."
+        message += (" Créez ou prolongez une tarification qui couvre cette date (fiche du bail, onglet "
+                    "Informations) avant de générer ce document.")
 
         super().__init__(message)
 

@@ -65,6 +65,18 @@ charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
   par `documents.conserver()` (liste « Documents générés », modèle
   `DocumentGenere`, regénérable). Les tests n'écrivent jamais dans `media/` du
   projet (dossier temporaire, `setUpModule` de `core/tests.py`).
+- **Calculs d'argent** : tout calcul nouveau ou modifié (quittance, provision,
+  régularisation, eau, TVA, crédit, solde...) doit avoir (1) un cas calculé À LA
+  MAIN dans `core/tests.py` (le calcul écrit en commentaire) et (2) son
+  contrôle indépendant dans `core/tests_controle.py`, qui refait le calcul jour
+  par jour en fractions exactes et le compare à l'application sur des
+  situations tirées au hasard. Avant de pousser un tel changement :
+  `CONTROLE_ITERATIONS=1500 python manage.py test core.tests_controle`.
+  Principes : périodes de paiement comptées depuis le mois d'entrée
+  (`BailCalculator.debut_periode_paiement`), un seul arrondi par période (somme
+  exacte puis division), provisions = montants des quittances, eau en fractions
+  exactes (`core/eau.py`). Le serveur et les tests GitHub tournent en
+  Python 3.11.
 - Sauvegardes (`core/sauvegardes.py`) : dossier `/sauvegardes` réservé à
   l'application, qui n'y supprime que ses propres fichiers
   `gestion_locative_*.tar.gz`.

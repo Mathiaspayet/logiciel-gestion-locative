@@ -104,12 +104,10 @@ class ProvisionsMensuellesTests(BaseFixture):
             bail, date(2024, 6, 1), date(2024, 6, 30)
         )
 
-        attendu = (
-            (Decimal("100") * 14 / 30).quantize(Decimal("0.01"))
-            + (Decimal("200") * 16 / 30).quantize(Decimal("0.01"))
-        )
-        self.assertEqual(total, attendu)
-        self.assertGreater(total, Decimal("150"))
+        # Un seul arrondi pour le mois, comme sur la quittance : (100 x 14 + 200 x 16) / 30 = 153,33
+        # (et non 46,67 + 106,67 = 153,34 : un centime de plus que ce que la quittance a demandé).
+        self.assertEqual(total, Decimal("153.33"))
+        self.assertEqual(total, BailCalculator.calculer_montants_periode(bail, date(2024, 6, 1))['charges'])
 
     def test_total_est_un_decimal(self):
         """E-04 : l'argent ne circule plus en float."""
@@ -1642,6 +1640,114 @@ class TvaRegularisationTests(BaseFixture):
         self.assertEqual(r['total_reel'], Decimal("3100.00"))
         self.assertEqual(r['tva'], Decimal("160.00"))       # (2000 - 1200) x 20 %
         self.assertEqual(r['solde'], Decimal("1060.00"))    # 800 + 160 + 100
+
+
+class RevueDesCalculsTests(ConnecteFixture):
+    """Défauts trouvés par la revue complète des calculs (décembre 2026), montants calculés à la main."""
+
+    def setUp(self):
+        super().setUp()
+        self.cle = CleRepartition.objects.create(immeuble=self.immeuble, nom="Generales")
+        QuotePart.objects.create(cle=self.cle, local=self.local, valeur=Decimal("100"))
+
+    def bail(self, debut, fin=None, **options):
+        bail = Bail.objects.create(local=self.local, date_debut=debut, date_fin=fin, **options)
+        BailTarification.objects.create(bail=bail, date_debut=debut, loyer_hc=Decimal("600"), charges=Decimal("50"))
+        return bail
+
+    def regulariser(self, bail, enregistrer=False):
+        from core.pdf_generator import PDFGenerator
+        generateur = PDFGenerator(Bail.objects.get(pk=bail.pk))
+        generateur.generer_regularisation('2025-01-01', '2025-12-31', enregistrer)
+        return generateur
+
+    def test_releve_au_prix_fixe_partage_entre_deux_locataires(self):
+        """Un relevé qui couvre deux locataires successifs : chacun paie ses jours, pas tout le relevé."""
+        eau = CleRepartition.objects.create(immeuble=self.immeuble, nom="Eau", mode_repartition='CONSOMMATION',
+                                            prix_unitaire=Decimal("4"))
+        Consommation.objects.create(local=self.local, cle_repartition=eau, date_debut=date(2025, 1, 1),
+                                    date_releve=date(2025, 12, 31), index_debut=Decimal("0"),
+                                    index_fin=Decimal("73"))
+        sortant = self.bail(date(2024, 1, 1), date(2025, 6, 30))
+        entrant = self.bail(date(2025, 7, 1))
+        # 73 m³ sur 365 jours = 0,2 m³/jour à 4 € : 181 jours -> 144,80 € ; 184 jours -> 147,20 €
+        self.assertEqual(self.regulariser(sortant).resultat_regularisation['total_reel'], Decimal("144.80"))
+        self.assertEqual(self.regulariser(entrant).resultat_regularisation['total_reel'], Decimal("147.20"))
+
+    def test_pas_de_regularisation_pour_un_bail_au_forfait(self):
+        from core import documents
+        bail = self.bail(date(2025, 1, 1), type_charges='FORFAIT')
+        with self.assertRaises(documents.ErreurDocument) as erreur:
+            documents.produire_document({'type': 'regularisation', 'bail_id': bail.pk,
+                                         'date_debut': '2025-01-01', 'date_fin': '2025-12-31'})
+        self.assertIn("forfait", str(erreur.exception))
+        self.assertEqual(self.client.post(f'/api/regularisation/{bail.pk}/', {
+            'date_debut': '2025-01-01', 'date_fin': '2025-12-31'}).status_code, 400)
+
+    def test_regularisation_deja_payee_puis_recalculee(self):
+        bail = self.bail(date(2025, 1, 1))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.cle, date=date(2025, 6, 1),
+                               libelle="Menage", montant=Decimal("700"))
+        self.regulariser(bail, enregistrer=True)
+        regul = Regularisation.objects.get()
+        self.assertEqual(regul.solde, Decimal("100.00"))  # 700 - 12 x 50
+        regul.payee = True
+        regul.save()
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.cle, date=date(2025, 9, 1),
+                               libelle="Facture oubliee", montant=Decimal("80"))
+        generateur = self.regulariser(bail, enregistrer=True)
+        regul.refresh_from_db()
+        self.assertEqual((regul.solde, regul.payee), (Decimal("180.00"), True))
+        self.assertEqual(generateur.solde_regle_modifie, (Decimal("100.00"), Decimal("180.00")))
+        self.assertIn("écart à régler : 80,00", regul.notes)
+
+    def test_capital_restant_du_comme_l_echeancier(self):
+        """Prêt démarré un 31 : l'échéance du 28 février est bien comptée, et le capital restant dû
+        est celui du tableau d'amortissement."""
+        credit = CreditImmobilier.objects.create(
+            immeuble=self.immeuble, nom_banque="Banque", capital_emprunte=Decimal("120000"),
+            taux_interet=Decimal("3.15"), duree_mois=180, date_debut=date(2025, 1, 31))
+        CreditGenerator(credit).creer_echeances_en_base()
+        credit = CreditImmobilier.objects.get(pk=credit.pk)
+        echeances = list(credit.echeances.order_by('numero_echeance'))
+        self.assertEqual(echeances[0].date_echeance, date(2025, 2, 28))
+        self.assertEqual(credit.get_capital_restant_du_at(date(2025, 2, 27)), Decimal("120000"))
+        self.assertEqual(credit.get_capital_restant_du_at(date(2025, 2, 28)), echeances[0].capital_restant_du)
+        self.assertEqual(credit.get_capital_restant_du_at(date(2030, 6, 15)),
+                         [e for e in echeances if e.date_echeance <= date(2030, 6, 15)][-1].capital_restant_du)
+        self.assertEqual(sum(e.capital_rembourse for e in echeances), Decimal("120000"))
+        # 1re échéance : intérêts 120000 x 3,15 % / 12 = 315,00
+        self.assertEqual(echeances[0].interets, Decimal("315.00"))
+
+    def test_interets_au_demi_centime(self):
+        """5175 € à 2,32 % : 5175 x 2,32 / 1200 = 10,005 € exactement -> 10,01 € (et non 10,00)."""
+        for type_credit in ('IN_FINE', 'AMORTISSABLE'):
+            credit = CreditImmobilier.objects.create(
+                immeuble=self.immeuble, nom_banque="Banque", capital_emprunte=Decimal("5175"),
+                taux_interet=Decimal("2.32"), duree_mois=24, date_debut=date(2025, 1, 1), type_credit=type_credit)
+            self.assertEqual(CreditGenerator(credit).generer_echeancier()[0]['interets'], Decimal("10.01"))
+        self.assertEqual(credit.__class__.objects.filter(type_credit='IN_FINE').get().mensualite_hors_assurance,
+                         Decimal("10.01"))
+
+    def test_taux_de_vacance_sans_jours_futurs(self):
+        """Année en cours : une vacance en cours ne compte que jusqu'à aujourd'hui, et deux vacances
+        qui se chevauchent ne comptent pas double."""
+        debut_annee = date(self.aujourd_hui.year, 1, 1)
+        VacanceLocative.objects.create(local=self.local, date_debut=debut_annee, motif='TRAVAUX')
+        VacanceLocative.objects.create(local=self.local, date_debut=debut_annee, date_fin=self.aujourd_hui,
+                                       motif='TRAVAUX')
+        self.assertAlmostEqual(RatiosCalculator.get_taux_vacance(self.immeuble, self.aujourd_hui.year), 100.0)
+        self.assertEqual(RatiosCalculator.get_taux_vacance(self.immeuble, self.aujourd_hui.year + 1), 0)
+
+    def test_loyers_annuels_d_un_bail_trimestriel_comme_les_quittances(self):
+        bail = Bail.objects.create(local=self.local, date_debut=date(2025, 2, 15), frequence_paiement="TRIMESTRIEL")
+        BailTarification.objects.create(bail=bail, date_debut=date(2025, 2, 15), loyer_hc=Decimal("3000"))
+        # Trimestres fév.-avril (89 j, 75 dus), mai-juil., août-oct., nov.-janv. (92 j, 61 en 2025) :
+        # 3000 x 75/89 = 2528,09 ; 3000 ; 3000 ; 3000 x 61/92 = 1989,13
+        immeuble = Immeuble.objects.get(pk=self.immeuble.pk)
+        self.assertEqual(RentabiliteCalculator.get_loyers_annuels(immeuble, 2025), Decimal("10517.22"))
+        self.assertEqual(BailCalculator.calculer_montants_periode(bail, date(2025, 2, 1))['loyer_hc'],
+                         Decimal("2528.09"))
 
 
 class AmortissementsEtVacancesTests(ConnecteFixture):

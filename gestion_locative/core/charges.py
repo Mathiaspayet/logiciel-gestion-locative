@@ -18,6 +18,8 @@ from decimal import ROUND_HALF_UP, Decimal
 
 import datetime
 
+from django.db.models import Q
+
 from . import eau
 from .models import Consommation, QuotePart
 
@@ -101,7 +103,9 @@ def charges_de_l_annee(immeuble, annee, local=None):
     # Relevés de compteurs de l'année, valorisés au prix unitaire de leur clé
     consommations = []
     conso_par_local = defaultdict(lambda: ZERO)
-    releves = Consommation.objects.filter(local__immeuble=immeuble, date_releve__year=annee)
+    # Relevés de l'année, ou dont la période (début -> relevé) touche l'année
+    releves = Consommation.objects.filter(local__immeuble=immeuble).filter(
+        Q(date_releve__year=annee) | Q(date_debut__lte=fin_annee, date_releve__gte=debut_annee))
     if local:
         releves = releves.filter(local=local)
     for conso in releves.select_related('local', 'cle_repartition').order_by('-date_releve', '-pk'):
@@ -110,7 +114,13 @@ def charges_de_l_annee(immeuble, annee, local=None):
             consommations.append({'releve': conso, 'montant': None, 'au_prix_reel': True})
             continue
         prix = conso.cle_repartition.prix_unitaire
-        montant = _arrondi(conso.quantite * prix) if prix else None
+        jours = duree = 1
+        if conso.date_debut:
+            # Comme la régularisation : seule la part des jours du relevé dans l'année
+            duree = max((conso.date_releve - conso.date_debut).days + 1, 1)
+            jours = max((min(conso.date_releve, fin_annee) - max(conso.date_debut, debut_annee)).days + 1, 0)
+        # Numérateur exact, une seule division, un seul arrondi
+        montant = _arrondi(conso.quantite * jours * prix / duree) if prix else None
         if montant is not None:
             conso_par_local[conso.local_id] += montant
         consommations.append({'releve': conso, 'montant': montant})
