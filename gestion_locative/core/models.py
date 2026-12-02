@@ -794,7 +794,11 @@ class EcheanceCredit(models.Model):
 
 
 class ChargeFiscale(models.Model):
-    """Charges déductibles pour la fiscalité."""
+    """Charge non récupérable : payée par le propriétaire, jamais refacturée aux locataires.
+
+    Reprise dans le bilan fiscal (charges déductibles) et dans le point trimestriel
+    au comptable (trimestre de la date de facture).
+    """
     TYPE_CHARGE_CHOICES = [
         ('INTERETS', 'Intérêts d\'emprunt'),
         ('ASSURANCE_EMPRUNT', 'Assurance emprunt'),
@@ -809,7 +813,10 @@ class ChargeFiscale(models.Model):
 
     immeuble = models.ForeignKey(Immeuble, on_delete=models.CASCADE, related_name='charges_fiscales')
     type_charge = models.CharField(max_length=30, choices=TYPE_CHARGE_CHOICES, verbose_name="Type de charge")
-    annee = models.PositiveIntegerField(verbose_name="Année fiscale")
+    date_facture = models.DateField(null=True, blank=True, verbose_name="Date de la facture",
+                                    help_text="Place la facture dans le bon trimestre du point comptable.")
+    annee = models.PositiveIntegerField(verbose_name="Année fiscale",
+                                        help_text="Par défaut, l'année de la facture.")
     montant = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Montant (€)")
     libelle = models.CharField(max_length=200, blank=True, verbose_name="Libellé détaillé")
     justificatif = models.FileField(upload_to='justificatifs_fiscaux/', null=True, blank=True, verbose_name="Justificatif")
@@ -821,9 +828,14 @@ class ChargeFiscale(models.Model):
     def __str__(self):
         return f"{self.get_type_charge_display()} {self.annee} - {self.montant}€"
 
+    @property
+    def date_comptable(self):
+        """Date retenue pour le point comptable : celle de la facture, sinon celle de la saisie."""
+        return self.date_facture or timezone.localtime(self.date_creation).date()
+
     class Meta:
-        verbose_name = "Charge fiscale"
-        verbose_name_plural = "Charges fiscales"
+        verbose_name = "Charge non récupérable"
+        verbose_name_plural = "Charges non récupérables"
         ordering = ['-annee', 'type_charge']
 
 

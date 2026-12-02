@@ -1,5 +1,24 @@
 # Changelog - Gestion Locative
 
+## [2026-12-02] - Charges non récupérables (payées par le propriétaire)
+
+- Les « charges fiscales » deviennent les **charges non récupérables** : factures
+  payées par le propriétaire, jamais refacturées aux locataires, reprises dans
+  le bilan fiscal et dans le point trimestriel au comptable.
+- Nouvelle **date de facture** (migration 0026 ; les charges déjà saisies
+  reprennent la date de leur photo de facture, sinon celle de leur saisie) :
+  le point comptable les range dans le trimestre de la facture, et l'année
+  fiscale en est déduite par défaut.
+- Onglet **Charges** de l'immeuble : section « Non récupérables » de l'année
+  (avec total, justificatifs, ajout / modification), à côté des dépenses à
+  répartir. `lire_charges` les donne aussi à Claude.
+- **Saisie rapide** (« Ajouter une facture ») : à répartir entre les
+  locataires, non récupérable, ou les deux (facture mixte, ex. taxe foncière
+  dont la part ordures ménagères se répartit), avec la facture jointe.
+- Eau : une facture de la clé d'eau sans ses m³ redevient « non répartie » et
+  une alerte demande de compléter son volume (elle n'était comptée nulle part).
+- 4 tests (151 au total).
+
 ## [2026-12-02] - Eau au compteur réel : prix du m³ tiré des factures
 
 - Facture d'eau = dépense de la clé « Eau » avec sa période et ses m³ au

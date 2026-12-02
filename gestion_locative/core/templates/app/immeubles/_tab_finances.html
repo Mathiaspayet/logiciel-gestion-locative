@@ -93,7 +93,7 @@
     <div>
         <div class="flex items-center justify-between mb-3">
             <div>
-                <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">Charges fiscales deductibles</h3>
+                <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">Charges non récupérables (propriétaire)</h3>
                 <p class="text-xs text-gray-500">Taxe fonciere, assurance PNO, travaux... reprises dans le
                     <a href="{% url 'app_bilan_fiscal' pk=immeuble.pk %}" class="text-blue-600 hover:text-blue-800">bilan fiscal</a>.
                     Les interets et l'assurance de pret sont calcules depuis les credits.</p>
@@ -110,7 +110,7 @@
             {% for charge in charges_fiscales %}
             <div class="border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                    <p class="text-sm font-medium text-gray-900">{{ charge.annee }} - {{ charge.get_type_charge_display }}</p>
+                    <p class="text-sm font-medium text-gray-900">{{ charge.annee }} - {{ charge.get_type_charge_display }}{% if charge.date_facture %} <span class="text-xs font-normal text-gray-500">(facture du {{ charge.date_facture|date:"d/m/Y" }})</span>{% endif %}</p>
                     <p class="text-xs text-gray-500">{{ charge.libelle|default:"" }}
                         {% if charge.justificatif %}<a href="{{ charge.justificatif.url }}" target="_blank" rel="noopener" class="text-blue-600 hover:text-blue-800">Justificatif</a>{% endif %}
                     </p>
@@ -128,7 +128,7 @@
             {% endfor %}
         </div>
         {% else %}
-        <p class="text-sm text-gray-500 py-4 text-center">Aucune charge fiscale saisie.</p>
+        <p class="text-sm text-gray-500 py-4 text-center">Aucune charge non récupérable saisie.</p>
         {% endif %}
     </div>
 

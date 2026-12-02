@@ -74,7 +74,8 @@ def charges_de_l_annee(immeuble, annee, local=None):
         cle = depense.cle_repartition
         total_cle = totaux_cles.get(cle.pk) if cle else None
         parts = {}
-        au_compteur = bool(cle and cle.pk in calculs_eau)
+        # Une facture d'eau sans ses m³ n'entre pas dans le calcul au compteur : elle reste « non répartie »
+        au_compteur = bool(cle and cle.pk in calculs_eau and depense.volume_m3 is not None)
         if au_compteur:
             pass  # réparti par les compteurs (plus bas)
         elif total_cle:
@@ -125,7 +126,12 @@ def charges_de_l_annee(immeuble, annee, local=None):
         'total': depenses_par_local[l.pk] + conso_par_local[l.pk],
     } for l in locaux]
 
+    # Charges non récupérables (payées par le propriétaire) de l'année fiscale
+    non_recuperables = list(immeuble.charges_fiscales.filter(annee=annee).order_by('date_facture', 'pk'))
+
     return {
+        'non_recuperables': non_recuperables,
+        'total_non_recuperable': sum((c.montant for c in non_recuperables), ZERO),
         'lignes': lignes,
         'total': total,
         'total_reparti': total - total_non_reparti,

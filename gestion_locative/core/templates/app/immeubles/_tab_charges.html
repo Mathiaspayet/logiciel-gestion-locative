@@ -19,9 +19,9 @@
     </form>
 
     <!-- Résumé -->
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div class="bg-gray-50 rounded-lg p-4">
-            <p class="text-xs text-gray-500 mb-1">Dépenses {{ annee_choisie }}</p>
+            <p class="text-xs text-gray-500 mb-1">À répartir {{ annee_choisie }}</p>
             <p class="text-lg font-bold text-gray-900">{{ total|euro }}</p>
             <p class="text-xs text-gray-400">{{ lignes|length }} facture{{ lignes|length|pluralize }}</p>
         </div>
@@ -33,6 +33,11 @@
             <p class="text-xs text-gray-500 mb-1">Non réparties</p>
             <p class="text-lg font-bold {% if total_non_reparti %}text-amber-600{% else %}text-gray-900{% endif %}">{{ total_non_reparti|euro }}</p>
             <p class="text-xs text-gray-400">sans clé, ou clé sans quote-part</p>
+        </div>
+        <div class="bg-gray-50 rounded-lg p-4">
+            <p class="text-xs text-gray-500 mb-1">Non récupérables {{ annee_choisie }}</p>
+            <p class="text-lg font-bold text-gray-900">{{ total_non_recuperable|euro }}</p>
+            <p class="text-xs text-gray-400">payées par le propriétaire</p>
         </div>
         {% if local_choisi %}
         <div class="bg-blue-50 rounded-lg p-4">
@@ -46,7 +51,7 @@
     <!-- Dépenses de l'année -->
     <div>
         <div class="flex items-center justify-between mb-3">
-            <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">Dépenses {{ annee_choisie }}</h3>
+            <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">Dépenses à répartir {{ annee_choisie }}</h3>
             <button hx-get="{% url 'app_depense_create' immeuble_pk=immeuble.pk %}"
                     hx-target="#modal-content" hx-swap="innerHTML"
                     class="inline-flex items-center px-3 py-1.5 text-sm text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors">
@@ -129,6 +134,48 @@
         </div>
         {% else %}
         <p class="text-sm text-gray-500 py-4 text-center">Aucune dépense datée de {{ annee_choisie }}.</p>
+        {% endif %}
+    </div>
+
+    <!-- Charges non récupérables (propriétaire) -->
+    <div>
+        <div class="flex items-center justify-between mb-1">
+            <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">Non récupérables {{ annee_choisie }}</h3>
+            <button hx-get="{% url 'app_charge_fiscale_create' immeuble_pk=immeuble.pk %}"
+                    hx-target="#modal-content" hx-swap="innerHTML"
+                    class="inline-flex items-center px-3 py-1.5 text-sm text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors">
+                <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
+                Nouvelle charge
+            </button>
+        </div>
+        <p class="text-xs text-gray-500 mb-3">Payées par le propriétaire, jamais refacturées aux locataires : reprises dans le
+            <a href="{% url 'app_bilan_fiscal' pk=immeuble.pk %}" class="text-blue-600 hover:text-blue-800">bilan fiscal</a>
+            et dans le point trimestriel de la comptable (trimestre de la date de facture).</p>
+        {% if non_recuperables %}
+        <div class="space-y-2">
+            {% for charge in non_recuperables %}
+            <div class="border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+                <div class="min-w-0">
+                    <p class="text-sm font-medium text-gray-900">{{ charge.libelle|default:charge.get_type_charge_display }}</p>
+                    <p class="text-xs text-gray-500">{{ charge.date_facture|date:"d/m/Y"|default:"date inconnue" }} - {{ charge.get_type_charge_display }}
+                        {% if charge.justificatif %} - <a href="{{ charge.justificatif.url }}" target="_blank" rel="noopener" class="text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}
+                        {% if charge.payee_compte_perso %} - compte perso{% endif %}</p>
+                </div>
+                <div class="flex items-center gap-3 shrink-0">
+                    <span class="text-sm font-semibold text-gray-900">{{ charge.montant|euro }}</span>
+                    <button hx-get="{% url 'app_charge_fiscale_edit' pk=charge.pk %}" hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
+                    <button hx-get="{% url 'app_charge_fiscale_delete' pk=charge.pk %}" hx-target="#modal-content" hx-swap="innerHTML"
+                            class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+                </div>
+            </div>
+            {% endfor %}
+            <div class="flex justify-between text-sm font-semibold text-gray-900 px-3 pt-1">
+                <span>Total {{ annee_choisie }}</span><span>{{ total_non_recuperable|euro }}</span>
+            </div>
+        </div>
+        {% else %}
+        <p class="text-sm text-gray-500 py-2 text-center">Aucune charge non récupérable pour {{ annee_choisie }}.</p>
         {% endif %}
     </div>
 

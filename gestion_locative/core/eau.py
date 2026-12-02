@@ -124,6 +124,11 @@ class CalculEau:
                 'jours_dans_periode': len(jours),
                 'm3_dans_periode': _arrondi(par_jour_m3 * len(jours)),
             })
+        sans_volume = cle.depenses.filter(volume_m3__isnull=True, date__range=(debut, fin))
+        if sans_volume:
+            self.alertes.append(
+                f"{len(sans_volume)} facture(s) de « {cle.nom} » sans m³ (ou sans période) sur la période : "
+                "elles ne sont comptées nulle part. Compléter leur volume et leur période.")
         self.volume_general = sum(self.general.values(), ZERO)
         self.cout_total = sum(self.cout.values(), ZERO)
         self.jours_sans_facture = _plages(j for j in _jours(debut, fin) if j not in self.general)
