@@ -67,6 +67,15 @@
                     {{ form.cle_repartition }}
                     {% if form.cle_repartition.errors %}<p class="mt-1 text-sm text-red-600">{{ form.cle_repartition.errors.0 }}</p>{% endif %}
                 </div>
+                <div>
+                    <label for="id_montant_tva" class="block text-sm font-medium text-gray-700 mb-1">Dont TVA</label>
+                    {{ form.montant_tva }}
+                    <p class="mt-1 text-xs text-gray-500">La TVA indiquée sur la facture (0 si aucune). Utile pour un local loué avec TVA.</p>
+                    {% if form.montant_tva.errors %}<p class="mt-1 text-sm text-red-600">{{ form.montant_tva.errors.0 }}</p>{% endif %}
+                </div>
+                <label class="flex items-center gap-2 text-sm text-gray-700">
+                    {{ form.est_une_taxe }} C'est une taxe (taxe foncière, ordures ménagères...)
+                </label>
                 <div class="grid grid-cols-2 gap-3">
                     <div>
                         <label for="id_date_debut" class="block text-sm font-medium text-gray-700 mb-1">Début période</label>

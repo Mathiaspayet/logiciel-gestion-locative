@@ -25,6 +25,15 @@ def format_euro(montant):
         return "0,00 €"
 
 
+def _taux(taux):
+    """20.00 -> « 20 » ; 5.50 -> « 5,5 »."""
+    return format(Decimal(taux).quantize(Decimal('0.01')), 'f').rstrip('0').rstrip('.').replace('.', ',')
+
+
+def _nombre_fr(nombre):
+    return str(nombre).replace('.', ',')
+
+
 class PDFGenerator:
     """
     Classe unifiée pour la génération de tous les PDFs de gestion locative.
@@ -451,7 +460,12 @@ class PDFGenerator:
         # En-tête tableau
         self.p.setFont("Helvetica-Bold", 9)
         self.p.drawString(2*cm, y, "Nature")
-        self.p.drawString(12*cm, y, "Montant Immeuble")
+        # Bail soumis à la TVA : le propriétaire récupère la TVA de ses factures sur la part de ce
+        # locataire ; on part du hors taxe et on ajoute la TVA sur le solde des charges (pas des taxes).
+        tva_bail = self.bail.soumis_tva
+        part_taxes = Decimal('0')
+        sans_tva_connue = []
+        self.p.drawString(12*cm, y, "Montant HT" if tva_bail else "Montant Immeuble")
         self.p.drawString(16*cm, y, "Votre Quote-part")
         self.p.setLineWidth(0.5)
         self.p.line(2*cm, y - 0.2*cm, 19*cm, y - 0.2*cm)
@@ -466,7 +480,10 @@ class PDFGenerator:
                 total_cle = cle_totals.get(cle.id, 0)
 
                 if qp_valeur and total_cle > 0:
-                    part_theorique = (depense.montant * qp_valeur) / total_cle
+                    base = depense.montant_ht if tva_bail else depense.montant
+                    if tva_bail and depense.montant_tva is None and not depense.est_une_taxe:
+                        sans_tva_connue.append(depense.libelle)
+                    part_theorique = (base * qp_valeur) / total_cle
 
                     # LOGIQUE PRORATA INTELLIGENTE
                     if depense.date_debut and depense.date_fin:
@@ -503,6 +520,8 @@ class PDFGenerator:
                         details_calculs.append(f"  > Calcul : {part_theorique:.2f}€ x Ratio {ratio_temps:.4f} = {part_reelle:.2f}€")
 
                     total_part_locataire += part_reelle
+                    if depense.est_une_taxe:
+                        part_taxes += part_reelle
 
                     # Vérifier saut de page
                     y = self._check_and_new_page(y)
@@ -512,7 +531,7 @@ class PDFGenerator:
                         libelle_aff += f" [{depense.date_debut.strftime('%d/%m')} au {depense.date_fin.strftime('%d/%m')}]"
 
                     self.p.drawString(2*cm, y, libelle_aff[:75])
-                    self.p.drawString(12*cm, y, format_euro(depense.montant))
+                    self.p.drawString(12*cm, y, format_euro(base))
                     self.p.drawString(16*cm, y, format_euro(part_reelle))
                     y -= 0.6*cm
 
@@ -531,7 +550,7 @@ class PDFGenerator:
         # Eau au compteur réel : m³ du local (et reste du compteur général pour le
         # local qui le paie) x prix réel du m³ de la période, d'après les factures.
         for cle in cles_eau:
-            calcul = eau.CalculEau(cle, date_debut, date_fin)
+            calcul = eau.CalculEau(cle, date_debut, date_fin, hors_taxe=tva_bail)
             details_calculs.append(
                 f"[Eau] {cle.nom} : {len(calcul.factures)} facture(s), compteur général "
                 f"{calcul.volume_general:.2f} m3 pour {format_euro(calcul.cout_total)} "
@@ -550,8 +569,8 @@ class PDFGenerator:
                 details_calculs.append(f"  > {libelle} : {m3} m3 x {calcul.prix_affiche()} = {format_euro(montant)}")
                 total_part_locataire += montant
                 y = self._check_and_new_page(y)
-                self.p.drawString(2*cm, y, f"{libelle} : {m3} m³"[:75])
-                self.p.drawString(12*cm, y, f"{calcul.prix_affiche()} €/m³")
+                self.p.drawString(2*cm, y, f"{libelle} : {_nombre_fr(m3)} m³"[:75])
+                self.p.drawString(12*cm, y, f"{_nombre_fr(calcul.prix_affiche())} €/m³")
                 self.p.drawString(16*cm, y, format_euro(montant))
                 y -= 0.6*cm
 
@@ -623,10 +642,11 @@ class PDFGenerator:
 
         # BILAN
         y -= 0.8*cm
-        y = self._check_and_new_page(y, min_height=6*cm)
+        y = self._check_and_new_page(y, min_height=8*cm)
 
         self.p.setFont("Helvetica-Bold", 11)
-        self.p.drawString(10*cm, y, f"TOTAL DÉPENSES RÉELLES : {format_euro(total_part_locataire)}")
+        intitule_reel = "TOTAL DÉPENSES RÉELLES HT" if tva_bail else "TOTAL DÉPENSES RÉELLES"
+        self.p.drawString(10*cm, y, f"{intitule_reel} : {format_euro(total_part_locataire)}")
 
         # Provisions (calculées par BailCalculator)
         details_calculs.append("")
@@ -653,13 +673,38 @@ class PDFGenerator:
             self.p.setFont("Helvetica-Bold", 11)
         self.p.drawString(10*cm, y, f"PROVISIONS VERSÉES : -{format_euro(total_provisions)}")
 
-        solde = total_part_locataire - total_provisions
+        montant_tva = Decimal('0')
+        if tva_bail:
+            # Charges : solde HT + TVA ; taxes (taxe foncière...) : solde sans TVA
+            solde_charges = (total_part_locataire - part_taxes) - provisions_charges
+            solde_taxes = part_taxes - provisions_taxes
+            montant_tva = (solde_charges * self.bail.taux_tva / 100).quantize(CENTIME, rounding=ROUND_HALF_UP)
+            solde = solde_charges + montant_tva + solde_taxes
+            details_calculs.append("")
+            details_calculs.append("--- TVA (bail soumis à la TVA) ---")
+            details_calculs.append(f"Solde des charges HT : {format_euro(solde_charges)} ; "
+                                   f"TVA {_taux(self.bail.taux_tva)} % : {format_euro(montant_tva)}")
+            details_calculs.append(f"Solde des taxes (sans TVA) : {format_euro(solde_taxes)}")
+            if sans_tva_connue:
+                details_calculs.append(
+                    f"  > ATTENTION : TVA non indiquée pour {len(sans_tva_connue)} facture(s), comptées TTC : "
+                    + ", ".join(sans_tva_connue)[:150])
+            self.p.setFont("Helvetica", 10)
+            y -= 0.8*cm
+            self.p.drawString(10*cm, y, f"Solde des charges HT : {format_euro(solde_charges)}")
+            y -= 0.6*cm
+            self.p.drawString(10*cm, y, f"TVA {_taux(self.bail.taux_tva)} % sur les charges : {format_euro(montant_tva)}")
+            y -= 0.6*cm
+            self.p.drawString(10*cm, y, f"Solde des taxes (sans TVA) : {format_euro(solde_taxes)}")
+        else:
+            solde = total_part_locataire - total_provisions
         # Montants du décompte, lisibles après la génération (connecteur Claude).
         self.resultat_regularisation = {
             'total_reel': total_part_locataire.quantize(CENTIME, rounding=ROUND_HALF_UP),
             'provisions': total_provisions.quantize(CENTIME, rounding=ROUND_HALF_UP),
             'provisions_charges': provisions_charges.quantize(CENTIME, rounding=ROUND_HALF_UP),
             'provisions_taxes': provisions_taxes.quantize(CENTIME, rounding=ROUND_HALF_UP),
+            'tva': montant_tva,
             'solde': solde.quantize(CENTIME, rounding=ROUND_HALF_UP),
         }
         y -= 1.5*cm
@@ -681,6 +726,7 @@ class PDFGenerator:
                     'montant_reel': total_part_locataire,
                     'montant_provisions': total_provisions,
                     'solde': solde,
+                    'montant_tva': montant_tva,
                 },
             )
             regularisation.full_clean(exclude=['bail'])

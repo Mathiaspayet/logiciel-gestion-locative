@@ -330,7 +330,7 @@ def lire_bail(utilisateur, bail_id):
         "tarifications": [_tarif(t) for t in sorted(bail.tarifications.all(), key=lambda t: t.date_debut)],
         "regularisations": [
             {"id": r.pk, "du": r.date_debut, "au": r.date_fin, "reel": r.montant_reel,
-             "provisions": r.montant_provisions, "solde": r.solde, "payee": r.payee,
+             "provisions": r.montant_provisions, "solde": r.solde, "dont_tva": r.montant_tva, "payee": r.payee,
              "date_paiement": r.date_paiement}
             for r in bail.regularisations.all()
         ],
@@ -870,7 +870,9 @@ def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
     "la facture a été payée depuis le compte personnel et non le compte de la gestion (signalé au "
     "comptable ; en cas de doute et sans habitude connue du fournisseur, le demander). Refuse une "
     "dépense ou charge identique déjà enregistrée, sauf confirmer_doublon=true (après accord de la "
-    "personne). Facture d'eau : destination depense, clé de l'eau (mode consommation), date_debut et "
+    "personne). Pour un bail soumis à la TVA, donner montant_tva (TVA de la facture) et est_une_taxe=true "
+    "pour une taxe (taxe foncière, ordures ménagères) : la régularisation part du hors taxe. "
+    "Facture d'eau : destination depense, clé de l'eau (mode consommation), date_debut et "
     "date_fin = période de consommation facturée, volume_m3 = m³ du compteur général sur cette période "
     "(différence d'index), montant = total TTC abonnement compris : le prix réel du m³ en est déduit "
     "(voir lire_eau).",
@@ -886,6 +888,10 @@ def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
         "montant_a_repartir": NOMBRE,
         "date_debut": DATE, "date_fin": DATE,
         "volume_m3": {"type": "number", "description": "Facture d'eau : m³ du compteur général sur la période."},
+        "montant_tva": {"type": "number", "description": "Dépense : TVA de la part à répartir, lue sur la facture "
+                                                         "(0 si aucune). Sert aux baux soumis à la TVA."},
+        "est_une_taxe": {"type": "boolean", "description": "Dépense : c'est une taxe (taxe foncière, ordures "
+                                                           "ménagères) ; refacturée sans TVA aux baux soumis à la TVA."},
         "type_charge_fiscale": {"type": "string", "enum": TYPES_CHARGE_FISCALE},
         "montant_deductible": NOMBRE,
         "annee_fiscale": ENTIER,
@@ -901,7 +907,7 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
                     cle_repartition_id=None, montant_a_repartir=None, date_debut=None, date_fin=None,
                     type_charge_fiscale=None, montant_deductible=None, annee_fiscale=None,
                     reference_fournisseur='', notes_fournisseur=None, payee_compte_perso=False, archiver=True,
-                    confirmer_doublon=False, volume_m3=None):
+                    confirmer_doublon=False, volume_m3=None, montant_tva=None, est_une_taxe=False):
     piece = _piece(piece_id)
     if piece.statut != 'A_TRAITER':
         raise ErreurOutil(f"Cette pièce est déjà « {piece.get_statut_display()} » : {piece.resultat}")
@@ -960,6 +966,8 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
                           date_debut=_date_iso(date_debut, "date_debut") if date_debut else None,
                           date_fin=_date_iso(date_fin, "date_fin") if date_fin else None,
                           volume_m3=_montant(volume_m3, "volume_m3") if volume_m3 is not None else None,
+                          montant_tva=_montant(montant_tva, "montant_tva") if montant_tva is not None else None,
+                          est_une_taxe=bool(est_une_taxe),
                           payee_compte_perso=payee_compte_perso)
         depense.justificatif.name = piece.fichier.name
         _valider(depense)

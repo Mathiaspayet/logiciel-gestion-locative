@@ -135,6 +135,7 @@ def produire_document(params, enregistrer_regularisation=False):
                 'du': date_debut.isoformat(), 'au': date_fin.isoformat(),
                 'depenses_reelles': _montant(resultat['total_reel']),
                 'provisions_versees': _montant(resultat['provisions']),
+                'dont_tva': _montant(resultat['tva']),
                 'dont_provisions_charges': _montant(resultat['provisions_charges']),
                 'dont_provisions_taxes': _montant(resultat['provisions_taxes']),
                 'solde': _montant(resultat['solde']),

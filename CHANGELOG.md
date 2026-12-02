@@ -1,5 +1,22 @@
 # Changelog - Gestion Locative
 
+## [2026-12-02] - TVA des baux commerciaux dans la régularisation
+
+- Règle confirmée : sur un bail soumis à la TVA, la TVA porte sur le loyer et
+  les charges, jamais sur la taxe foncière (inchangé pour les quittances).
+- Le propriétaire récupère la TVA des factures sur la part de ce locataire :
+  sa régularisation part maintenant du **hors taxe** (nouveau champ « Dont
+  TVA » sur les dépenses ; eau au prix du m³ hors taxe), ajoute la **TVA sur le
+  solde des charges** et laisse le **solde des taxes sans TVA** (nouvelle case
+  « C'est une taxe » sur les dépenses). Le PDF détaille les deux soldes et la
+  TVA ; l'annexe signale les factures dont la TVA n'est pas indiquée (comptées
+  TTC). Baux sans TVA : rien ne change.
+- La TVA d'une régularisation est enregistrée (migration 0027) et ajoutée à la
+  TVA collectée du point trimestriel au comptable.
+- Saisie rapide, formulaire des dépenses et `classer_facture` (Claude) :
+  « dont TVA » et « c'est une taxe ».
+- 4 tests calculés à la main (161 au total).
+
 ## [2026-12-02] - Solde de tout compte corrigé + cas de référence
 
 - Solde de tout compte : la dernière période est maintenant celle des

@@ -74,6 +74,9 @@ class DepenseQuickForm(forms.Form):
     date_fin = forms.DateField(required=False, label="Fin période")
     montant_a_repartir = forms.DecimalField(max_digits=10, decimal_places=2, min_value=0, required=False,
                                             label="Dont à répartir")
+    montant_tva = forms.DecimalField(max_digits=10, decimal_places=2, min_value=0, required=False,
+                                     label="Dont TVA (de la part à répartir)")
+    est_une_taxe = forms.BooleanField(required=False, label="C'est une taxe (taxe foncière, ordures ménagères...)")
     type_charge = forms.ChoiceField(choices=[('', '-- Choisir --')] + ChargeFiscale.TYPE_CHARGE_CHOICES,
                                     required=False, label="Type de charge non récupérable")
     justificatif = forms.FileField(required=False, label="Facture (photo ou PDF)",
@@ -83,7 +86,7 @@ class DepenseQuickForm(forms.Form):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         for nom, champ in self.fields.items():
-            if nom in ('nature', 'payee_compte_perso'):
+            if nom in ('nature', 'payee_compte_perso', 'est_une_taxe'):
                 continue
             if isinstance(champ, forms.DateField):
                 champ.widget = forms.DateInput(attrs={'type': 'date'})
@@ -131,7 +134,8 @@ class DepenseQuickForm(forms.Form):
             if a_repartir is not None:
                 depense = Depense(immeuble=d['immeuble'], cle_repartition=d['cle_repartition'], date=d['date'],
                                   libelle=d['libelle'], montant=a_repartir, date_debut=d.get('date_debut'),
-                                  date_fin=d.get('date_fin'), payee_compte_perso=d['payee_compte_perso'])
+                                  date_fin=d.get('date_fin'), payee_compte_perso=d['payee_compte_perso'],
+                                  montant_tva=d.get('montant_tva'), est_une_taxe=d.get('est_une_taxe', False))
                 if d.get('justificatif'):
                     depense.justificatif = d['justificatif']
                 depense.full_clean()
@@ -319,10 +323,11 @@ class CreditImmobilierForm(forms.ModelForm):
 class DepenseForm(forms.ModelForm):
     class Meta:
         model = Depense
-        fields = ['immeuble', 'libelle', 'montant', 'date', 'cle_repartition', 'date_debut', 'date_fin',
-                  'volume_m3', 'justificatif', 'payee_compte_perso']
+        fields = ['immeuble', 'libelle', 'montant', 'montant_tva', 'date', 'cle_repartition', 'date_debut',
+                  'date_fin', 'volume_m3', 'est_une_taxe', 'justificatif', 'payee_compte_perso']
         widgets = {
             'montant': forms.NumberInput(attrs={'step': '0.01'}),
+            'montant_tva': forms.NumberInput(attrs={'step': '0.01'}),
             'volume_m3': forms.NumberInput(attrs={'step': '0.01'}),
             'date': forms.DateInput(attrs={'type': 'date'}),
             'date_debut': forms.DateInput(attrs={'type': 'date'}),
@@ -418,7 +423,7 @@ class RegularisationForm(forms.ModelForm):
         model = Regularisation
         fields = [
             'bail', 'date_debut', 'date_fin', 'montant_reel',
-            'montant_provisions', 'solde', 'payee', 'date_paiement', 'notes',
+            'montant_provisions', 'solde', 'montant_tva', 'payee', 'date_paiement', 'notes',
         ]
         widgets = {
             'date_debut': forms.DateInput(attrs={'type': 'date'}),
