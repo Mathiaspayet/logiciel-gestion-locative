@@ -1506,8 +1506,8 @@ class CasDeReferenceTests(BaseFixture):
 
     Bail commercial trimestriel soumis à la TVA, entré le 1er février (trimestres
     février-avril, mai-juillet...), et bail d'habitation mensuel.
-    Règle de TVA actuelle : 20 % sur loyer + charges (pas sur l'acompte de taxe
-    foncière) ; à revoir avec la comptable.
+    Règle de TVA (confirmée par Mathias, pratique validée par la comptable) : 20 % sur
+    loyer + charges, jamais sur l'acompte de taxe foncière.
     """
 
     def setUp(self):
@@ -1572,6 +1572,76 @@ class CasDeReferenceTests(BaseFixture):
         g.generer_solde_tout_compte(date(2025, 6, 10), "NON_PAYE", 50, "Menage")
         self.assertEqual(g.resultat_solde['du_jusqu_a_la_sortie'], Decimal("216.67"))
         self.assertEqual(g.resultat_solde['solde'], Decimal("333.33"))
+
+
+class TvaRegularisationTests(BaseFixture):
+    """Bail commercial soumis à la TVA : le propriétaire récupère la TVA des factures sur la part
+    du locataire ; régularisation au hors taxe, TVA sur le solde des charges, pas sur les taxes.
+    Montants calculés à la main."""
+
+    def setUp(self):
+        super().setUp()
+        self.bail = Bail.objects.create(local=self.local, date_debut=date(2025, 1, 1), frequence_paiement="TRIMESTRIEL",
+                                        soumis_tva=True, taux_tva=Decimal("20"))
+        BailTarification.objects.create(bail=self.bail, date_debut=date(2025, 1, 1), loyer_hc=Decimal("3000"),
+                                        charges=Decimal("300"), taxes=Decimal("250"))
+        self.cle = CleRepartition.objects.create(immeuble=self.immeuble, nom="Generales")
+        QuotePart.objects.create(cle=self.cle, local=self.local, valeur=Decimal("100"))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.cle, date=date(2025, 6, 1),
+                               libelle="Entretien", montant=Decimal("1200"), montant_tva=Decimal("200"))
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.cle, date=date(2025, 10, 15),
+                               libelle="Taxe fonciere", montant=Decimal("1100"), montant_tva=Decimal("0"),
+                               est_une_taxe=True)
+
+    def regulariser(self, enregistrer=False):
+        from core.pdf_generator import PDFGenerator
+        g = PDFGenerator(self.bail)
+        g.generer_regularisation('2025-01-01', '2025-12-31', enregistrer)
+        return g.resultat_regularisation
+
+    def test_solde_hors_taxe_et_tva_sur_les_charges_seulement(self):
+        r = self.regulariser()
+        # Réel HT : entretien 1200 - 200 = 1000 ; taxe foncière 1100 (sans TVA) -> 2100
+        self.assertEqual(r['total_reel'], Decimal("2100.00"))
+        # Charges : 1000 - 4 x 300 = -200 HT -> TVA -40 ; taxes : 1100 - 4 x 250 = +100 sans TVA
+        self.assertEqual(r['tva'], Decimal("-40.00"))
+        self.assertEqual(r['solde'], Decimal("-140.00"))   # -200 - 40 + 100 : 140 € à rendre
+
+    def test_sans_tva_le_calcul_reste_ttc(self):
+        self.bail.soumis_tva = False
+        self.bail.save()
+        r = self.regulariser()
+        # 1200 + 1100 TTC - 2200 de provisions = 100, sans TVA
+        self.assertEqual((r['total_reel'], r['tva'], r['solde']), (Decimal("2300.00"), 0, Decimal("100.00")))
+
+    def test_tva_inconnue_comptee_ttc_et_point_comptable(self):
+        from core import comptable
+        Depense.objects.filter(libelle="Entretien").update(montant_tva=None)
+        r = self.regulariser(enregistrer=True)
+        self.assertEqual(r['total_reel'], Decimal("2300.00"))  # 1200 TTC faute de TVA connue
+        self.assertEqual(Regularisation.objects.get().montant_tva, r['tva'])
+        # Le point comptable du trimestre où elle est faite en reprend la TVA
+        aujourd_hui = timezone.localdate()
+        contenu = comptable.contenu(aujourd_hui.year, (aujourd_hui.month - 1) // 3 + 1)
+        tva_loyers = sum((l["tva"] for l in contenu["loyers_soumis_tva"] if "tva" in l), Decimal("0"))
+        self.assertEqual(contenu["regularisations"][0]["tva"], r['tva'])
+        self.assertEqual(contenu["total_tva_collectee"], tva_loyers + r['tva'])
+
+    def test_eau_hors_taxe(self):
+        from core.eau import CalculEau
+        eau = CleRepartition.objects.create(immeuble=self.immeuble, nom="Eau", mode_repartition='CONSOMMATION',
+                                            local_du_reste=self.local)
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=eau, date=date(2025, 12, 31), libelle="Eau",
+                               montant=Decimal("1100"), montant_tva=Decimal("100"), volume_m3=Decimal("200"),
+                               date_debut=date(2025, 1, 1), date_fin=date(2025, 12, 31))
+        self.assertEqual(CalculEau(eau, date(2025, 1, 1), date(2025, 12, 31)).prix_affiche(), Decimal("5.5000"))
+        self.assertEqual(CalculEau(eau, date(2025, 1, 1), date(2025, 12, 31), hors_taxe=True).prix_affiche(),
+                         Decimal("5.0000"))
+        # Régularisation : le reste de l'eau (200 m³ x 5 € HT = 1000) s'ajoute aux charges HT
+        r = self.regulariser()
+        self.assertEqual(r['total_reel'], Decimal("3100.00"))
+        self.assertEqual(r['tva'], Decimal("160.00"))       # (2000 - 1200) x 20 %
+        self.assertEqual(r['solde'], Decimal("1060.00"))    # 800 + 160 + 100
 
 
 class AmortissementsEtVacancesTests(ConnecteFixture):

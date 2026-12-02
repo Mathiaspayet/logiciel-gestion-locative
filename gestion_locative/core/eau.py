@@ -101,10 +101,12 @@ def _intervalles(releves):
 class CalculEau:
     """Eau d'une clé sur une période : prix réel, m³ de chaque local, reste."""
 
-    def __init__(self, cle, debut, fin):
+    def __init__(self, cle, debut, fin, hors_taxe=False):
+        """hors_taxe=True : prix du m³ hors taxe (bail soumis à la TVA, dont le propriétaire
+        récupère la TVA des factures d'eau)."""
         from .models import Consommation
 
-        self.cle, self.debut, self.fin = cle, debut, fin
+        self.cle, self.debut, self.fin, self.hors_taxe = cle, debut, fin, hors_taxe
         self.alertes = []
 
         # 1. Factures étalées jour par jour (jours de la période seulement)
@@ -113,14 +115,15 @@ class CalculEau:
         for depense in factures(cle).filter(date_debut__lte=fin, date_fin__gte=debut):
             nombre = (depense.date_fin - depense.date_debut).days + 1
             par_jour_m3 = depense.volume_m3 / nombre
-            par_jour_euros = depense.montant / nombre
+            montant = depense.montant_ht if hors_taxe else depense.montant
+            par_jour_euros = montant / nombre
             jours = list(_jours(max(depense.date_debut, debut), min(depense.date_fin, fin)))
             for jour in jours:
                 self.general[jour] += par_jour_m3
                 self.cout[jour] += par_jour_euros
             self.factures.append({
-                'depense': depense, 'm3': depense.volume_m3, 'montant': depense.montant,
-                'prix_m3': _arrondi(depense.montant / depense.volume_m3, Decimal('0.0001')),
+                'depense': depense, 'm3': depense.volume_m3, 'montant': montant,
+                'prix_m3': _arrondi(montant / depense.volume_m3, Decimal('0.0001')),
                 'jours_dans_periode': len(jours),
                 'm3_dans_periode': _arrondi(par_jour_m3 * len(jours)),
             })
@@ -268,6 +271,6 @@ class CalculEau:
                            self.montant(m3)))
         if self.cle.local_du_reste_id == local.pk:
             m3 = self.m3_reste(du, au)
-            lignes.append((f"{self.cle.nom} - reste du compteur général (non relevé par les sous-compteurs)",
+            lignes.append((f"{self.cle.nom} - reste du compteur général (non relevé)",
                            _arrondi(m3), self.montant(m3)))
         return lignes

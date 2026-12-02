@@ -143,7 +143,8 @@ def contenu(annee, trimestre):
     ]
     regularisations = [
         {"bail_id": r.bail_id, "immeuble": r.bail.local.immeuble.nom, "porte": r.bail.local.numero_porte,
-         "locataire": _locataires(r.bail), "periode": [r.date_debut, r.date_fin], "solde": r.solde, "payee": r.payee}
+         "locataire": _locataires(r.bail), "periode": [r.date_debut, r.date_fin], "solde": r.solde,
+         "tva": r.montant_tva, "payee": r.payee}
         for r in Regularisation.objects.select_related('bail__local__immeuble').prefetch_related(
             'bail__occupants').filter(date_creation__date__range=(debut, fin))
     ]
@@ -151,7 +152,8 @@ def contenu(annee, trimestre):
         "trimestre": cle(annee, trimestre), "du": debut, "au": fin,
         "factures": factures, "documents": documents, "depenses_et_charges_sans_piece": sans_piece,
         "loyers_soumis_tva": loyers_tva,
-        "total_tva_collectee": sum((l["tva"] for l in loyers_tva if "tva" in l), Decimal('0')),
+        "total_tva_collectee": (sum((l["tva"] for l in loyers_tva if "tva" in l), Decimal('0'))
+                                + sum((r["tva"] for r in regularisations), Decimal('0'))),
         "nouveaux_loyers": nouveaux_loyers, "regularisations": regularisations,
         "pieces_pas_encore_traitees": PieceRecue.objects.filter(statut='A_TRAITER').count(),
     }
@@ -204,6 +206,7 @@ def brouillon(donnees, signature=''):
     if donnees['regularisations']:
         informations.append("Régularisations de charges effectuées :")
         informations += [f"- {r['immeuble']} porte {r['porte']} ({r['locataire']}) : solde {_euros(r['solde'])}"
+                         + (f" dont TVA {_euros(r['tva'])}" if r.get('tva') else "")
                          for r in donnees['regularisations']]
     if donnees['nouveaux_loyers']:
         informations.append("Nouveaux montants de loyers et charges :")

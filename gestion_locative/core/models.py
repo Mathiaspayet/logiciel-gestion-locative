@@ -471,6 +471,16 @@ class Depense(models.Model):
     payee_compte_perso = models.BooleanField(
         default=False, verbose_name="Payée depuis le compte personnel",
         help_text="Signalé au comptable dans le point trimestriel.")
+    # TVA (baux soumis à la TVA) : le propriétaire récupère la TVA de ses factures sur la
+    # part du locataire concerné ; sa régularisation part donc du hors taxe, et ajoute la
+    # TVA sur le solde des charges, mais pas sur celui des taxes (taxe foncière...).
+    montant_tva = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, verbose_name="Dont TVA (€)",
+        help_text="TVA indiquée sur la facture (0 si aucune). Sert à la régularisation des baux "
+                  "soumis à la TVA, qui part du montant hors taxe.")
+    est_une_taxe = models.BooleanField(
+        default=False, verbose_name="C'est une taxe (taxe foncière, ordures ménagères...)",
+        help_text="Pour un bail soumis à la TVA, le solde des taxes est refacturé sans TVA.")
     # Facture d'eau (clé au mode consommation) : m³ du compteur général sur la période
     volume_m3 = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True, verbose_name="Volume facturé (m³)",
@@ -479,6 +489,11 @@ class Depense(models.Model):
 
     def __str__(self):
         return f"{self.date} - {self.libelle} ({self.montant}€)"
+
+    @property
+    def montant_ht(self):
+        """Montant hors taxe (TTC moins la TVA indiquée ; le TTC si la TVA n'est pas connue)."""
+        return self.montant - (self.montant_tva or 0)
 
     def clean(self):
         """Clé du même immeuble, période cohérente."""
@@ -492,6 +507,8 @@ class Depense(models.Model):
             )
         if self.date_debut and self.date_fin and self.date_fin < self.date_debut:
             erreurs['date_fin'] = "La fin de période doit suivre son début."
+        if self.montant_tva is not None and self.montant is not None and not 0 <= self.montant_tva <= self.montant:
+            erreurs['montant_tva'] = "La TVA doit être comprise entre 0 et le montant de la facture."
         if self.volume_m3 is not None:
             if self.volume_m3 <= 0:
                 erreurs['volume_m3'] = "Le volume doit être positif."
@@ -586,6 +603,8 @@ class Regularisation(models.Model):
     montant_reel = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Total Réel")
     montant_provisions = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Total Provisions")
     solde = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Solde (A payer/Rendre)")
+    montant_tva = models.DecimalField(max_digits=10, decimal_places=2, default=0, verbose_name="Dont TVA",
+                                      help_text="Bail soumis à la TVA : TVA comprise dans le solde.")
 
     # Nouveaux champs de suivi des paiements
     payee = models.BooleanField(default=False, verbose_name="Payée")
