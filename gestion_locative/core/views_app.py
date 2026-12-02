@@ -370,9 +370,25 @@ def immeuble_tab_view(request, pk, tab):
                                                **({'local': local_choisi.pk} if local_choisi else {})}),
         })
     elif tab == 'consommations':
+        from core import eau
+
         context['consommations'] = Consommation.objects.filter(
             local__immeuble=immeuble,
         ).select_related('local', 'cle_repartition').order_by('-date_releve')[:30]
+        annees = charges_immeuble.annees_disponibles(immeuble, aujourd_hui)
+        demandee = request.GET.get('annee', '')
+        annee_choisie = int(demandee) if demandee.isdigit() and 1900 <= int(demandee) <= 2200 else annee
+        if annee_choisie not in annees:
+            annees = sorted(annees + [annee_choisie], reverse=True)
+        context['annees'], context['annee_choisie'] = annees, annee_choisie
+        context['adresse_onglet'] = f'?tab=consommations&annee={annee_choisie}'
+        context['cles_eau'] = [
+            {'cle': cle,
+             'calcul': (eau.CalculEau(cle, date(annee_choisie, 1, 1), date(annee_choisie, 12, 31))
+                        if eau.utilise_le_compteur_reel(cle) else None)}
+            for cle in immeuble.cles_repartition.filter(mode_repartition='CONSOMMATION').select_related(
+                'local_du_reste')
+        ]
 
     template = f'app/immeubles/_tab_{tab}.html'
     return render(request, template, context)
@@ -819,10 +835,16 @@ def credit_delete_view(request, pk):
 def depense_create_view(request, immeuble_pk):
     """Creer une depense pour un immeuble (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
+    initial = {'date': timezone.localdate()}
+    cle = immeuble.cles_repartition.filter(pk=request.GET.get('cle') or 0).first()
+    titre = f'Nouvelle depense - {immeuble.nom}'
+    if cle:  # bouton « Nouvelle facture d'eau » de l'onglet Eau
+        initial.update(cle_repartition=cle, libelle=f"Facture {cle.nom.lower()}")
+        titre = f"Nouvelle facture - {cle.nom} (période et m³ du compteur général)"
     return _formulaire_modal(
-        request, DepenseForm, f'Nouvelle depense - {immeuble.nom}',
+        request, DepenseForm, titre,
         f'/app/immeubles/{immeuble_pk}/depenses/creer/',
-        parent=('immeuble', immeuble), initial={'date': timezone.localdate()},
+        parent=('immeuble', immeuble), initial=initial,
         form_kwargs={'immeuble': immeuble},
     )
 
@@ -855,6 +877,7 @@ def cle_create_view(request, immeuble_pk):
     return _formulaire_modal(
         request, CleRepartitionForm, f'Nouvelle cle - {immeuble.nom}',
         f'/app/immeubles/{immeuble_pk}/cles/creer/', parent=('immeuble', immeuble),
+        form_kwargs={'immeuble': immeuble},
     )
 
 
@@ -864,7 +887,7 @@ def cle_edit_view(request, pk):
     cle = get_object_or_404(CleRepartition, pk=pk)
     return _formulaire_modal(
         request, CleRepartitionForm, f'Modifier {cle.nom}', f'/app/cles/{pk}/modifier/',
-        instance=cle, parent=('immeuble', cle.immeuble),
+        instance=cle, parent=('immeuble', cle.immeuble), form_kwargs={'immeuble': cle.immeuble},
     )
 
 
@@ -912,10 +935,20 @@ def quotepart_delete_view(request, pk):
 def consommation_create_view(request, immeuble_pk):
     """Creer un releve compteur (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
+    initial = {'date_releve': timezone.localdate()}
+    local = immeuble.locaux.filter(pk=request.GET.get('local') or 0).first()
+    cle = immeuble.cles_repartition.filter(pk=request.GET.get('cle') or 0).first()
+    if local and cle:
+        # Le nouveau relevé part du précédent : il ne reste que l'index du jour à saisir.
+        initial.update(local=local, cle_repartition=cle)
+        precedent = Consommation.objects.filter(local=local, cle_repartition=cle).order_by(
+            '-date_releve', '-pk').first()
+        if precedent:
+            initial.update(date_debut=precedent.date_releve, index_debut=precedent.index_fin)
     return _formulaire_modal(
         request, ConsommationForm, f'Nouveau releve - {immeuble.nom}',
         f'/app/immeubles/{immeuble_pk}/consommations/creer/',
-        form_kwargs={'immeuble': immeuble},
+        initial=initial, form_kwargs={'immeuble': immeuble},
     )
 
 

@@ -62,7 +62,7 @@
                 <div class="flex items-start justify-between gap-2">
                     <div>
                         <p class="text-sm font-medium text-gray-900">{{ dep.libelle }}</p>
-                        <p class="text-xs text-gray-500">{{ dep.date|date:"d/m/Y" }} - {{ dep.cle_repartition.nom|default:"sans clé" }}{% if not ligne.repartie %} <span class="text-amber-600">(non répartie)</span>{% endif %}
+                        <p class="text-xs text-gray-500">{{ dep.date|date:"d/m/Y" }} - {{ dep.cle_repartition.nom|default:"sans clé" }}{% if ligne.au_compteur %} <span class="text-sky-700">(aux compteurs)</span>{% elif not ligne.repartie %} <span class="text-amber-600">(non répartie)</span>{% endif %}
                             {% if dep.date_debut and dep.date_fin %}<br>période du {{ dep.date_debut|date:"d/m/Y" }} au {{ dep.date_fin|date:"d/m/Y" }}{% endif %}</p>
                         <p class="text-xs">
                             {% if dep.justificatif %}<a href="{{ dep.justificatif.url }}" target="_blank" rel="noopener" class="text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}
@@ -105,7 +105,7 @@
                             {% if dep.justificatif %} <a href="{{ dep.justificatif.url }}" target="_blank" rel="noopener" class="ml-1 text-xs text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}
                             {% if dep.payee_compte_perso %} <span class="ml-1 text-xs text-gray-500">(compte perso)</span>{% endif %}
                             {% if dep.date_debut and dep.date_fin %}<br><span class="text-xs text-gray-500">période du {{ dep.date_debut|date:"d/m/Y" }} au {{ dep.date_fin|date:"d/m/Y" }}</span>{% endif %}</td>
-                        <td class="py-2 px-3 text-sm text-gray-600">{{ dep.cle_repartition.nom|default:"-" }}{% if not ligne.repartie %} <span class="text-xs text-amber-600">(non répartie)</span>{% endif %}</td>
+                        <td class="py-2 px-3 text-sm text-gray-600">{{ dep.cle_repartition.nom|default:"-" }}{% if ligne.au_compteur %} <span class="text-xs text-sky-700">(aux compteurs)</span>{% elif not ligne.repartie %} <span class="text-xs text-amber-600">(non répartie)</span>{% endif %}</td>
                         <td class="py-2 px-3 text-sm text-right font-medium text-gray-900 whitespace-nowrap">{{ dep.montant|euro }}</td>
                         {% if local_choisi %}<td class="py-2 px-3 text-sm text-right text-blue-800 whitespace-nowrap">{% if ligne.part_local is not None %}{{ ligne.part_local|euro }}{% else %}-{% endif %}</td>{% endif %}
                         <td class="py-2 px-3 text-right whitespace-nowrap">
@@ -139,7 +139,7 @@
         <div class="space-y-1">
             {% for groupe in par_cle %}
             <div class="flex items-center justify-between text-sm border-b border-gray-100 py-1.5">
-                <span class="text-gray-700">{{ groupe.nom }} <span class="text-xs text-gray-400">({{ groupe.nombre }})</span>{% if not groupe.repartie %} <span class="text-xs text-amber-600">non répartie</span>{% endif %}</span>
+                <span class="text-gray-700">{{ groupe.nom }} <span class="text-xs text-gray-400">({{ groupe.nombre }})</span>{% if groupe.au_compteur %} <span class="text-xs text-sky-700">aux compteurs, prix réel</span>{% elif not groupe.repartie %} <span class="text-xs text-amber-600">non répartie</span>{% endif %}</span>
                 <span class="font-medium text-gray-900">{{ groupe.montant|euro }}</span>
             </div>
             {% endfor %}
@@ -190,7 +190,7 @@
             {% for item in consommations %}{% with conso=item.releve %}
             <div class="flex flex-wrap items-center justify-between gap-2 text-sm border-b border-gray-100 py-1.5">
                 <span class="text-gray-700">{{ conso.date_releve|date:"d/m/Y" }} - porte {{ conso.local.numero_porte }} - {{ conso.cle_repartition.nom }} : {{ conso.quantite }}</span>
-                <span class="font-medium text-gray-900">{% if item.montant is not None %}{{ item.montant|euro }}{% else %}<span class="text-xs text-amber-600">pas de prix unitaire</span>{% endif %}</span>
+                <span class="font-medium text-gray-900">{% if item.montant is not None %}{{ item.montant|euro }}{% elif item.au_prix_reel %}<span class="text-xs text-sky-700">au prix réel (onglet Eau)</span>{% else %}<span class="text-xs text-amber-600">pas de prix unitaire</span>{% endif %}</span>
             </div>
             {% endwith %}{% endfor %}
         </div>

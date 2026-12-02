@@ -1,6 +1,120 @@
 {% load app_filters %}
 
-<div class="p-5">
+<div class="p-5 space-y-6" data-adresse="{{ adresse_onglet }}">
+    {% for item in cles_eau %}{% with cle=item.cle calcul=item.calcul %}
+    <section class="border border-gray-200 rounded-xl p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">{{ cle.nom }}{% if calcul %} - {{ annee_choisie }}{% endif %}</h3>
+            <div class="flex flex-wrap items-center gap-2">
+                {% if calcul %}
+                <select name="annee" class="rounded-lg border-gray-300 text-sm"
+                        hx-get="{% url 'app_immeuble_tab' pk=immeuble.pk tab='consommations' %}"
+                        hx-target="#tab-content" hx-swap="innerHTML" hx-trigger="change">
+                    {% for a in annees %}<option value="{{ a }}"{% if a == annee_choisie %} selected{% endif %}>{{ a }}</option>{% endfor %}
+                </select>
+                {% endif %}
+                <button hx-get="{% url 'app_depense_create' immeuble_pk=immeuble.pk %}?cle={{ cle.pk }}"
+                        hx-target="#modal-content" hx-swap="innerHTML"
+                        class="px-3 py-1.5 text-sm text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100">+ Facture</button>
+                <button hx-get="{% url 'app_cle_edit' pk=cle.pk %}"
+                        hx-target="#modal-content" hx-swap="innerHTML"
+                        class="px-3 py-1.5 text-sm text-gray-600 bg-gray-50 rounded-lg hover:bg-gray-100">Réglages</button>
+            </div>
+        </div>
+
+        {% if not calcul %}
+        <p class="text-sm text-gray-600">Prix fixe : {% if cle.prix_unitaire %}{{ cle.prix_unitaire }} €/m³{% else %}aucun{% endif %}.
+            Pour passer au <strong>prix réel</strong>, enregistrez les factures d'eau avec « + Facture » : période de la
+            facture, montant total TTC et m³ du compteur général. Le prix du m³ sera alors calculé à partir des factures.</p>
+        {% else %}
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+            <div class="bg-gray-50 rounded-lg p-3">
+                <p class="text-xs text-gray-500">Compteur général</p>
+                <p class="text-lg font-bold text-gray-900">{{ calcul.volume_general|floatformat:2 }} m³</p>
+            </div>
+            <div class="bg-gray-50 rounded-lg p-3">
+                <p class="text-xs text-gray-500">Factures (part de {{ annee_choisie }})</p>
+                <p class="text-lg font-bold text-gray-900">{{ calcul.cout_total|euro }}</p>
+            </div>
+            <div class="bg-blue-50 rounded-lg p-3">
+                <p class="text-xs text-blue-700">Prix réel du m³{% if calcul.prix_fixe %} (prix fixe){% endif %}</p>
+                <p class="text-lg font-bold text-blue-900">{% if calcul.prix_affiche is not None %}{{ calcul.prix_affiche|floatformat:4 }} €{% else %}-{% endif %}</p>
+            </div>
+            <div class="bg-gray-50 rounded-lg p-3">
+                <p class="text-xs text-gray-500">Reste (non relevé)</p>
+                <p class="text-lg font-bold text-gray-900">{{ calcul.m3_reste|floatformat:2 }} m³</p>
+                <p class="text-xs text-gray-500">{% if cle.local_du_reste %}payé par la porte {{ cle.local_du_reste.numero_porte }}{% else %}<span class="text-amber-600">attribué à personne</span>{% endif %}</p>
+            </div>
+        </div>
+
+        {% if calcul.alertes %}
+        <ul class="mb-3 space-y-1">
+            {% for alerte in calcul.alertes %}<li class="text-sm rounded-lg px-3 py-2 bg-amber-50 text-amber-800">{{ alerte }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+
+        <h4 class="text-xs font-semibold text-gray-500 uppercase mb-2">Part de chaque local</h4>
+        <div class="overflow-x-auto mb-4">
+            <table class="w-full">
+                <thead><tr class="border-b border-gray-200">
+                    <th class="text-left py-2 px-2 text-xs font-semibold text-gray-500 uppercase">Local</th>
+                    <th class="text-right py-2 px-2 text-xs font-semibold text-gray-500 uppercase">m³</th>
+                    <th class="text-right py-2 px-2 text-xs font-semibold text-gray-500 uppercase">Montant</th>
+                    <th></th>
+                </tr></thead>
+                <tbody class="divide-y divide-gray-100">
+                    {% for ligne in calcul.repartition %}
+                    <tr>
+                        <td class="py-2 px-2 text-sm text-gray-900">
+                            {% if ligne.reste %}Reste du compteur général{% if ligne.local %} → porte {{ ligne.local.numero_porte }}{% endif %}
+                            {% else %}Porte {{ ligne.local.numero_porte }}{% if ligne.jours_estimes %} <span class="text-xs text-amber-600">({{ ligne.jours_estimes }} j estimés)</span>{% endif %}{% endif %}
+                        </td>
+                        <td class="py-2 px-2 text-sm text-right text-gray-700 whitespace-nowrap">{{ ligne.m3|floatformat:2 }}</td>
+                        <td class="py-2 px-2 text-sm text-right font-medium text-gray-900 whitespace-nowrap">{% if ligne.montant is not None %}{{ ligne.montant|euro }}{% else %}-{% endif %}</td>
+                        <td class="py-2 px-2 text-right whitespace-nowrap">
+                            {% if not ligne.reste %}
+                            <button hx-get="{% url 'app_consommation_create' immeuble_pk=immeuble.pk %}?local={{ ligne.local.pk }}&amp;cle={{ cle.pk }}"
+                                    hx-target="#modal-content" hx-swap="innerHTML"
+                                    class="text-sm text-blue-500 hover:text-blue-700">+ Relevé</button>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <h4 class="text-xs font-semibold text-gray-500 uppercase mb-2">Factures</h4>
+        <div class="overflow-x-auto">
+            <table class="w-full">
+                <thead><tr class="border-b border-gray-200">
+                    <th class="text-left py-2 px-2 text-xs font-semibold text-gray-500 uppercase">Période</th>
+                    <th class="text-right py-2 px-2 text-xs font-semibold text-gray-500 uppercase">m³</th>
+                    <th class="text-right py-2 px-2 text-xs font-semibold text-gray-500 uppercase">Montant</th>
+                    <th class="text-right py-2 px-2 text-xs font-semibold text-gray-500 uppercase">€/m³</th>
+                    <th></th>
+                </tr></thead>
+                <tbody class="divide-y divide-gray-100">
+                    {% for f in calcul.factures %}
+                    <tr>
+                        <td class="py-2 px-2 text-sm text-gray-700 whitespace-nowrap">{{ f.depense.date_debut|date:"d/m/Y" }} → {{ f.depense.date_fin|date:"d/m/Y" }}
+                            {% if f.depense.justificatif %}<a href="{{ f.depense.justificatif.url }}" target="_blank" rel="noopener" class="ml-1 text-xs text-blue-600">facture</a>{% endif %}</td>
+                        <td class="py-2 px-2 text-sm text-right text-gray-700">{{ f.m3|floatformat:2 }}</td>
+                        <td class="py-2 px-2 text-sm text-right text-gray-700 whitespace-nowrap">{{ f.montant|euro }}</td>
+                        <td class="py-2 px-2 text-sm text-right font-medium text-gray-900">{{ f.prix_m3|floatformat:4 }}</td>
+                        <td class="py-2 px-2 text-right"><button hx-get="{% url 'app_depense_edit' pk=f.depense.pk %}" hx-target="#modal-content" hx-swap="innerHTML" class="text-sm text-blue-500 hover:text-blue-700">Modifier</button></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </section>
+    {% endwith %}{% empty %}
+    <p class="text-sm text-gray-500">Aucune clé de répartition au mode « consommation » (ex. « Eau ») : créez-en une dans l'onglet Charges.</p>
+    {% endfor %}
+
+    <div>
     <div class="flex items-center justify-between mb-4">
         <h3 class="text-sm font-semibold text-gray-500 uppercase tracking-wider">Releves de compteurs</h3>
         <button hx-get="{% url 'app_consommation_create' immeuble_pk=immeuble.pk %}"
@@ -89,4 +203,5 @@
         <p>Aucun releve de compteur enregistre.</p>
     </div>
     {% endif %}
+</div>
 </div>

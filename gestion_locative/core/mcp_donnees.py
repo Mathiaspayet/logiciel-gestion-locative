@@ -111,7 +111,9 @@ TYPES = {
     'cle_repartition': TypeDeFiche(
         m.CleRepartition, f.CleRepartitionForm, "Clé de répartition",
         "Règle de partage d'un type de charge entre les locaux d'un immeuble : tantièmes, surface, "
-        "consommation (prix unitaire)... Les parts de chaque local sont des quote_part.", parent='immeuble'),
+        "consommation (eau : prix réel tiré des factures portant leurs m³, reste du compteur général "
+        "facturé à local_du_reste)... Les parts de chaque local sont des quote_part.", parent='immeuble',
+        arguments=_args_depense),
     'quote_part': TypeDeFiche(
         m.QuotePart, f.QuotePartForm, "Quote-part (part d'un local dans une clé)",
         "Valeur d'un local pour une clé de répartition (tantièmes, m²...).", parent='cle',
@@ -119,7 +121,8 @@ TYPES = {
     'depense': TypeDeFiche(
         m.Depense, f.DepenseForm, "Dépense à répartir",
         "Facture payée par le propriétaire, répartie entre les locataires par sa clé de répartition "
-        "dans les régularisations. (Pour une facture reçue en photo : classer_facture.)",
+        "dans les régularisations. Facture d'eau : clé au mode consommation, période (date_debut, "
+        "date_fin) et volume_m3 du compteur général. (Pour une facture reçue en photo : classer_facture.)",
         parent='immeuble', exclus=('justificatif',), arguments=_args_depense),
     'consommation': TypeDeFiche(
         m.Consommation, f.ConsommationForm, "Relevé de consommation",

@@ -246,9 +246,10 @@ class DepenseForm(forms.ModelForm):
     class Meta:
         model = Depense
         fields = ['immeuble', 'libelle', 'montant', 'date', 'cle_repartition', 'date_debut', 'date_fin',
-                  'justificatif', 'payee_compte_perso']
+                  'volume_m3', 'justificatif', 'payee_compte_perso']
         widgets = {
             'montant': forms.NumberInput(attrs={'step': '0.01'}),
+            'volume_m3': forms.NumberInput(attrs={'step': '0.01'}),
             'date': forms.DateInput(attrs={'type': 'date'}),
             'date_debut': forms.DateInput(attrs={'type': 'date'}),
             'date_fin': forms.DateInput(attrs={'type': 'date'}),
@@ -276,14 +277,20 @@ class DepenseForm(forms.ModelForm):
 class CleRepartitionForm(forms.ModelForm):
     class Meta:
         model = CleRepartition
-        fields = ['immeuble', 'nom', 'mode_repartition', 'prix_unitaire']
+        fields = ['immeuble', 'nom', 'mode_repartition', 'prix_unitaire', 'local_du_reste']
         widgets = {
             'prix_unitaire': forms.NumberInput(attrs={'step': '0.0001'}),
         }
 
     def __init__(self, *args, **kwargs):
+        immeuble = kwargs.pop('immeuble', None)
         super().__init__(*args, **kwargs)
         self.fields['prix_unitaire'].required = False
+        self.fields['local_du_reste'].required = False
+        self.fields['local_du_reste'].empty_label = "-- Aucun --"
+        immeuble = immeuble or (self.instance.immeuble if self.instance.immeuble_id else None)
+        self.fields['local_du_reste'].queryset = (
+            Local.objects.filter(immeuble=immeuble) if immeuble else Local.objects.none())
 
 
 # ─── QuotePart ───────────────────────────────────────────────────────────────

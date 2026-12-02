@@ -8,13 +8,17 @@ la régularisation. La régularisation d'un bail applique EN PLUS la période
 couverte par chaque facture et le temps de présence du locataire : les montants
 d'ici sont ceux du local, pas d'un locataire.
 
-Une dépense sans clé, ou dont la clé n'a aucune quote-part (par exemple l'eau,
-refacturée au relevé de compteur), n'est répartie entre aucun local : elle est
-comptée à part (« non répartie »).
+Une dépense sans clé, ou dont la clé n'a aucune quote-part, n'est répartie
+entre aucun local : elle est comptée à part (« non répartie »). Exception :
+les factures d'eau qui portent leurs m³ (core/eau.py) sont réparties par les
+compteurs, au prix réel du m³ (reste du compteur général au local choisi).
 """
 from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal
 
+import datetime
+
+from . import eau
 from .models import Consommation, QuotePart
 
 CENTIME = Decimal('0.01')
@@ -51,6 +55,12 @@ def charges_de_l_annee(immeuble, annee, local=None):
                     .select_related('cle_repartition').order_by('-date', '-pk'))
     locaux = sorted(immeuble.locaux.all(), key=lambda l: (l.etage, l.numero_porte))
 
+    # Eau au compteur réel : calcul de l'année par clé
+    debut_annee, fin_annee = datetime.date(annee, 1, 1), datetime.date(annee, 12, 31)
+    calculs_eau = {cle.pk: eau.CalculEau(cle, debut_annee, fin_annee)
+                   for cle in immeuble.cles_repartition.filter(mode_repartition='CONSOMMATION')
+                   if eau.utilise_le_compteur_reel(cle)}
+
     quote_parts = defaultdict(dict)  # clé -> {local: valeur}
     for qp in QuotePart.objects.filter(cle__immeuble=immeuble):
         quote_parts[qp.cle_id][qp.local_id] = qp.valeur
@@ -64,7 +74,10 @@ def charges_de_l_annee(immeuble, annee, local=None):
         cle = depense.cle_repartition
         total_cle = totaux_cles.get(cle.pk) if cle else None
         parts = {}
-        if total_cle:
+        au_compteur = bool(cle and cle.pk in calculs_eau)
+        if au_compteur:
+            pass  # réparti par les compteurs (plus bas)
+        elif total_cle:
             for local_id, valeur in quote_parts[cle.pk].items():
                 parts[local_id] = _arrondi(depense.montant * valeur / total_cle)
                 depenses_par_local[local_id] += parts[local_id]
@@ -73,14 +86,15 @@ def charges_de_l_annee(immeuble, annee, local=None):
 
         groupe = par_cle.setdefault(cle.pk if cle else None, {
             'nom': cle.nom if cle else 'Sans clé', 'montant': ZERO, 'nombre': 0,
-            'repartie': bool(total_cle)})
+            'repartie': bool(total_cle) or au_compteur, 'au_compteur': au_compteur})
         groupe['montant'] += depense.montant
         groupe['nombre'] += 1
 
         lignes.append({
             'depense': depense,
-            'repartie': bool(total_cle),
-            'part_local': parts.get(local.pk, ZERO) if (local and total_cle) else None,
+            'repartie': bool(total_cle) or au_compteur,
+            'au_compteur': au_compteur,
+            'part_local': parts.get(local.pk, ZERO) if (local and total_cle and not au_compteur) else None,
         })
 
     # Relevés de compteurs de l'année, valorisés au prix unitaire de leur clé
@@ -90,11 +104,19 @@ def charges_de_l_annee(immeuble, annee, local=None):
     if local:
         releves = releves.filter(local=local)
     for conso in releves.select_related('local', 'cle_repartition').order_by('-date_releve', '-pk'):
+        if conso.cle_repartition_id in calculs_eau:
+            # Valorisé au prix réel, sur les jours de l'année (voir calculs_eau)
+            consommations.append({'releve': conso, 'montant': None, 'au_prix_reel': True})
+            continue
         prix = conso.cle_repartition.prix_unitaire
         montant = _arrondi(conso.quantite * prix) if prix else None
         if montant is not None:
             conso_par_local[conso.local_id] += montant
         consommations.append({'releve': conso, 'montant': montant})
+    for calcul in calculs_eau.values():
+        for l in locaux:
+            for _libelle, _m3, montant in calcul.part_du_local(l):
+                conso_par_local[l.pk] += montant or ZERO
 
     par_local = [{
         'local': l,
@@ -111,6 +133,7 @@ def charges_de_l_annee(immeuble, annee, local=None):
         'par_cle': sorted(par_cle.values(), key=lambda g: (g['nom'] == 'Sans clé', g['nom'])),
         'par_local': par_local,
         'consommations': consommations,
+        'eau': list(calculs_eau.values()),
         'part_local': ({'depenses': depenses_par_local[local.pk],
                         'consommations': conso_par_local[local.pk],
                         'total': depenses_par_local[local.pk] + conso_par_local[local.pk]}
