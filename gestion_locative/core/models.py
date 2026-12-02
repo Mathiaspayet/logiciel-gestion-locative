@@ -716,7 +716,8 @@ class CreditImmobilier(models.Model):
             return Decimal('0.00')
 
         if self.type_credit == 'IN_FINE':
-            return (capital * taux_mensuel).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            # Capital x taux exact, puis une seule division (comme l'échéancier)
+            return (capital * taux / 1200).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
         if taux_mensuel == 0:
             return (capital / n).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
@@ -761,6 +762,17 @@ class CreditImmobilier(models.Model):
         if self.type_credit == 'IN_FINE':
             return capital
 
+        # Avec un échéancier en base : le capital restant dû après la dernière
+        # échéance passée (même chiffre que le tableau, au centime près).
+        if self.pk:
+            echeances = list(self.echeances.all())
+            if echeances:
+                passees = [e for e in echeances if e.date_echeance <= target_date]
+                if not passees:
+                    return capital
+                return max(passees, key=lambda e: e.numero_echeance).capital_restant_du
+
+        # Sans échéancier : formule (approchée, mensualité non arrondie).
         # Compter le nombre de mois écoulés
         from dateutil.relativedelta import relativedelta
         delta = relativedelta(target_date, self.date_debut)
@@ -899,9 +911,10 @@ class Amortissement(models.Model):
         delta = relativedelta(target_date, self.date_mise_service)
         # Prorata au mois près (plus précis que le seuil 6 mois)
         mois_ecoules = delta.years * 12 + delta.months
-        dotation_mensuelle = Decimal(str(self.valeur_origine)) / (self.duree_amortissement * 12)
-        amortissement_cumule = dotation_mensuelle * mois_ecoules
-        vnc = Decimal(str(self.valeur_origine)) - amortissement_cumule
+        # Numérateur exact puis une seule division (pas d'arrondi intermédiaire)
+        valeur = Decimal(str(self.valeur_origine))
+        amortissement_cumule = valeur * mois_ecoules / (self.duree_amortissement * 12)
+        vnc = valeur - amortissement_cumule
         return max(Decimal('0'), vnc.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
 
     def __str__(self):

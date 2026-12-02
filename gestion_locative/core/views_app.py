@@ -1534,6 +1534,8 @@ def document_genere_regenerer_view(request, pk):
             message, alerte = f"« {copie.libelle} » refait : montants identiques.", False
         if copie.params.get('enregistrer_regularisation'):
             message += " L'historique des régularisations du bail est mis à jour aussi."
+        if copie.resume.get('attention'):
+            message, alerte = f"{message} ATTENTION : {copie.resume['attention']}", True
     except documents.ErreurDocument as erreur:
         message, alerte = f"Impossible de regénérer ce document : {erreur}", True
     return render(request, 'app/baux/_documents_generes.html', {

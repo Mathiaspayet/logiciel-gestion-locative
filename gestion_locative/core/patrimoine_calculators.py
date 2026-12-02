@@ -9,9 +9,8 @@ Ce module contient les classes de calcul pour:
 - CreditGenerator: Génération d'échéanciers de crédit
 """
 
-import calendar
 from decimal import Decimal, ROUND_HALF_UP
-from datetime import date
+from datetime import date, timedelta
 from dateutil.relativedelta import relativedelta
 from django.db import transaction
 from django.db.models import Sum, Q
@@ -39,12 +38,17 @@ class CreditGenerator:
         TWO_PLACES = Decimal('0.01')
         echeancier = []
         capital = Decimal(str(self.credit.capital_emprunte))
-        taux_mensuel = Decimal(str(self.credit.taux_interet)) / 100 / 12
+        taux_annuel = Decimal(str(self.credit.taux_interet))
+        taux_mensuel = taux_annuel / 100 / 12  # approché : ne sert qu'à la formule de la mensualité
         assurance = Decimal(str(self.credit.assurance_mensuelle))
+
+        def interets_du_mois(restant):
+            # Capital x taux exact, puis UNE division par 1200 : pas d'arrondi intermédiaire
+            return (restant * taux_annuel / 1200).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
 
         if self.credit.type_credit == 'IN_FINE':
             # Crédit in fine : intérêts mensuels, capital à la fin
-            interets_mensuels = (capital * taux_mensuel).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            interets_mensuels = interets_du_mois(capital)
             for i in range(1, self.credit.duree_mois + 1):
                 date_echeance = self.credit.date_debut + relativedelta(months=i)
                 capital_rembourse = capital if i == self.credit.duree_mois else Decimal('0')
@@ -70,14 +74,13 @@ class CreditGenerator:
 
             for i in range(1, self.credit.duree_mois + 1):
                 date_echeance = self.credit.date_debut + relativedelta(months=i)
-                interets = (capital_restant * taux_mensuel).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+                interets = interets_du_mois(capital_restant)
                 capital_rembourse = mensualite - interets
-                capital_restant = max(Decimal('0'), capital_restant - capital_rembourse)
-
-                # Ajustement dernière échéance
-                if i == self.credit.duree_mois:
-                    capital_rembourse += capital_restant
-                    capital_restant = Decimal('0')
+                # La dernière échéance (ou une échéance qui dépasserait le restant dû)
+                # solde exactement le capital : le total remboursé est le capital emprunté.
+                if i == self.credit.duree_mois or capital_rembourse > capital_restant:
+                    capital_rembourse = capital_restant
+                capital_restant -= capital_rembourse
 
                 echeancier.append({
                     'numero_echeance': i,
@@ -237,7 +240,7 @@ class RentabiliteCalculator:
         loyers encaissés. Les impayés ne sont pas déduits (l'application ne suit
         pas les encaissements).
         """
-        import calendar
+        from .calculators import BailCalculator
 
         total_loyers = Decimal('0')
         date_debut_annee = date(annee, 1, 1)
@@ -246,43 +249,14 @@ class RentabiliteCalculator:
         for local in immeuble.locaux.all():
             # Filtrage en Python : un .filter() ici annulerait le prefetch_related
             # des vues et relancerait une requete par local.
-            baux_de_lannee = [
-                bail for bail in local.baux.all()
-                if bail.date_debut <= date_fin_annee
-                and (bail.date_fin is None or bail.date_fin >= date_debut_annee)
-            ]
-            for bail in baux_de_lannee:
-                debut_effectif = max(bail.date_debut, date_debut_annee)
-                fin_effective = min(bail.date_fin, date_fin_annee) if bail.date_fin else date_fin_annee
-
-                if debut_effectif > fin_effective:
+            for bail in local.baux.all():
+                if bail.date_debut > date_fin_annee or (bail.date_fin and bail.date_fin < date_debut_annee):
                     continue
-
-                for mois in range(1, 13):
-                    nb_jours_mois = calendar.monthrange(annee, mois)[1]
-                    debut_mois = date(annee, mois, 1)
-                    fin_mois = date(annee, mois, nb_jours_mois)
-
-                    p_start = max(debut_mois, debut_effectif)
-                    p_end = min(fin_mois, fin_effective)
-                    if p_start > p_end:
-                        continue
-
-                    for tarif in bail.get_tarifications_for_period(p_start, p_end):
-                        seg_start = max(p_start, tarif.date_debut)
-                        seg_end = min(p_end, tarif.date_fin) if tarif.date_fin else p_end
-                        if seg_start > seg_end:
-                            continue
-
-                        nb_jours = (seg_end - seg_start).days + 1
-                        loyer_mensuel = RentabiliteCalculator._loyer_mensuel_equivalent(bail, tarif)
-
-                        if nb_jours == nb_jours_mois:
-                            total_loyers += loyer_mensuel
-                        else:
-                            total_loyers += (
-                                loyer_mensuel * Decimal(nb_jours) / Decimal(nb_jours_mois)
-                            )
+                # Même calcul que les quittances (périodes de paiement du bail, un
+                # arrondi par période) ; un jour sans tarification compte pour zéro.
+                loyers, _details = BailCalculator.calculer_du_sur_periode(
+                    bail, date_debut_annee, date_fin_annee, champ='loyer_hc', strict=False)
+                total_loyers += loyers
 
         return total_loyers.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
@@ -596,10 +570,15 @@ class RatiosCalculator:
 
         date_debut_annee = date(annee, 1, 1)
         date_fin_annee = date(annee, 12, 31)
+        # Année en cours : jusqu'à aujourd'hui seulement (une vacance en cours n'est
+        # pas supposée durer jusqu'au 31 décembre).
+        aujourd_hui = timezone.localdate()
+        if date_debut_annee <= aujourd_hui < date_fin_annee:
+            date_fin_annee = aujourd_hui
         total_jours_vacants = 0
         total_locaux = immeuble.locaux.count()
 
-        if total_locaux == 0:
+        if total_locaux == 0 or aujourd_hui < date_debut_annee:
             return 0
 
         for local in immeuble.locaux.all():
@@ -610,14 +589,16 @@ class RatiosCalculator:
                 Q(date_fin__isnull=True) | Q(date_fin__gte=date_debut_annee)
             )
 
+            # Jours distincts : deux vacances qui se chevauchent ne comptent pas double
+            jours_vacants = set()
             for vacance in vacances:
                 debut = max(vacance.date_debut, date_debut_annee)
                 fin = min(vacance.date_fin or date_fin_annee, date_fin_annee)
-                jours = (fin - debut).days + 1
-                total_jours_vacants += jours
+                jours_vacants.update(debut + timedelta(days=i) for i in range((fin - debut).days + 1))
+            total_jours_vacants += len(jours_vacants)
 
-        # Moyenne par local, sur la durée réelle de l'année (bissextile comprise)
-        jours_annee = 366 if calendar.isleap(annee) else 365
+        # Moyenne par local, sur la durée réellement écoulée de l'année
+        jours_annee = (date_fin_annee - date_debut_annee).days + 1
         jours_vacants_moyen = total_jours_vacants / total_locaux
         return (jours_vacants_moyen / jours_annee) * 100
 

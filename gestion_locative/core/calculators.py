@@ -13,61 +13,55 @@ logger = logging.getLogger(__name__)
 class BailCalculator:
     """Classe utilitaire pour les calculs liés aux baux."""
 
+    CHAMPS_DUS = ('loyer_hc', 'charges', 'taxes')
+
     @staticmethod
-    def calculer_provisions_mensuelles(bail, date_debut, date_fin, champ='charges'):
+    def calculer_du_sur_periode(bail, date_debut, date_fin, champ='charges', strict=True):
         """
-        Calcule les provisions de charges versées sur une période, avec les tarifs historiques.
+        Montant dû d'après les tarifications entre deux dates, pour un des champs d'une
+        tarification (« loyer_hc », « charges » ou « taxes »).
 
         Le calcul suit les périodes de paiement du bail, comme les quittances : le
-        montant « charges » d'une tarification est celui d'une période complète,
-        c'est-à-dire d'un mois pour un bail mensuel et d'un TRIMESTRE pour un bail
-        trimestriel (trimestres comptés depuis le mois d'entrée). Une période
-        coupée (entrée, sortie, révision en cours de période, ou trimestre à
-        cheval sur deux années de régularisation) est comptée au prorata des
-        jours couverts.
+        montant d'une tarification est celui d'une période complète, c'est-à-dire
+        d'un mois pour un bail mensuel et d'un TRIMESTRE pour un bail trimestriel
+        (trimestres comptés depuis le mois d'entrée). Une période coupée (entrée,
+        sortie, révision en cours de période, ou période à cheval sur les dates
+        demandées) est comptée au prorata des jours couverts.
 
-        champ='taxes' calcule de la même façon les provisions sur taxes (taxe
-        foncière, TEOM... refacturées au locataire), elles aussi régularisées.
+        Chaque période est arrondie UNE fois, comme sa quittance : pour une période
+        entièrement comprise entre les deux dates, le montant est exactement celui
+        de la quittance.
 
         Args:
-            bail: Instance de Bail
-            date_debut: Date de début de la période
-            date_fin: Date de fin de la période
-            champ: 'charges' (par défaut) ou 'taxes'
+            strict: True (régularisation) -> une période de présence sans aucune
+                tarification lève TarificationNotFoundError ; False (indicateurs)
+                -> elle compte pour zéro.
 
         Returns:
-            tuple: (total_provisions, details_list)
-                - total_provisions (Decimal): Montant total des provisions
-                - details_list (list): Liste des calculs détaillés par segment
+            tuple (total, details) : Decimal au centime, lignes d'explication.
         """
         from .exceptions import TarificationNotFoundError
 
-        if champ not in ('charges', 'taxes'):
+        if champ not in BailCalculator.CHAMPS_DUS:
             raise ValueError(f"champ inconnu : {champ}")
-        prefixe = '[Taxes] ' if champ == 'taxes' else ''
-        total_provisions = Decimal('0')
+        prefixe = {'taxes': '[Taxes] ', 'loyer_hc': '[Loyer] '}.get(champ, '')
+        centime = Decimal('0.01')
+        total = Decimal('0')
         details = []
         trimestriel = bail.frequence_paiement == 'TRIMESTRIEL'
         pas = relativedelta(months=3 if trimestriel else 1)
 
-        logger.info(f"Calcul provisions pour {bail} du {date_debut} au {date_fin}")
-
         # Intersection avec les dates du bail
         start_date = max(date_debut, bail.date_debut)
         end_date = date_fin if not bail.date_fin else min(date_fin, bail.date_fin)
-
         if start_date > end_date:
-            logger.warning(f"Période invalide pour {bail}: start > end")
             return Decimal('0'), ["Aucune période de présence"]
 
         # Périodes de paiement : mois, ou trimestres comptés depuis le mois d'entrée.
-        curr = date(bail.date_debut.year, bail.date_debut.month, 1)
-
+        curr = BailCalculator.debut_periode_paiement(bail, start_date)
         while curr <= end_date:
             fin_periode = curr + pas - timedelta(days=1)
             nb_jours_periode = (fin_periode - curr).days + 1
-
-            # Intersection avec occupation
             p_start = max(curr, start_date)
             p_end = min(fin_periode, end_date)
 
@@ -78,44 +72,43 @@ class BailCalculator:
                 else:
                     libelle = curr.strftime('%m/%Y')
                     complet = "Mois complet"
-                jours_couverts = 0
 
+                # Somme exacte des (montant du tarif x jours couverts), divisée UNE fois
+                # par le nombre de jours de la période, puis arrondie UNE fois.
+                numerateur = Decimal('0')
+                jours_couverts = 0
+                segments = []
                 for tarif in bail.get_tarifications_for_period(p_start, p_end):
-                    montant_tarif = getattr(tarif, champ)
                     seg_start = max(p_start, tarif.date_debut)
                     seg_end = min(p_end, tarif.date_fin) if tarif.date_fin else p_end
-
                     if seg_start > seg_end:
                         continue
-
                     nb_jours_segment = (seg_end - seg_start).days + 1
+                    montant_tarif = getattr(tarif, champ)
+                    numerateur += montant_tarif * nb_jours_segment
                     jours_couverts += nb_jours_segment
-
-                    if nb_jours_segment == nb_jours_periode:
-                        montant_segment = montant_tarif
-                        detail = (
-                            f"{prefixe}{libelle} : {complet} ({montant_tarif}€) "
-                            f"-> {montant_segment:.2f}€"
-                        )
-                    else:
-                        montant_segment = (
-                            montant_tarif * Decimal(nb_jours_segment) / Decimal(nb_jours_periode)
-                        ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-                        detail = (
-                            f"{prefixe}{libelle} : Partiel {nb_jours_segment}/{nb_jours_periode}j "
-                            f"du {seg_start.strftime('%d/%m')} au {seg_end.strftime('%d/%m')} "
-                            f"({montant_tarif}€) -> {montant_segment:.2f}€"
-                        )
-
-                    details.append(detail)
-                    total_provisions += montant_segment
-                    logger.debug(f"  {detail}")
+                    segments.append((seg_start, seg_end, nb_jours_segment, montant_tarif))
 
                 nb_jours_presence = (p_end - p_start).days + 1
                 if jours_couverts == 0:
-                    # Aucune tarification ne couvre cette période de présence : le
-                    # décompte serait faux, on refuse de le produire.
-                    raise TarificationNotFoundError(p_start, bail)
+                    if strict:
+                        # Aucune tarification ne couvre cette période de présence : le
+                        # décompte serait faux, on refuse de le produire.
+                        raise TarificationNotFoundError(p_start, bail)
+                    curr += pas
+                    continue
+
+                montant_periode = (numerateur / nb_jours_periode).quantize(centime, rounding=ROUND_HALF_UP)
+                total += montant_periode
+                if len(segments) == 1 and segments[0][2] == nb_jours_periode:
+                    details.append(f"{prefixe}{libelle} : {complet} ({segments[0][3]}€) -> {montant_periode:.2f}€")
+                else:
+                    for seg_start, seg_end, nb_jours_segment, montant_tarif in segments:
+                        details.append(
+                            f"{prefixe}{libelle} : Partiel {nb_jours_segment}/{nb_jours_periode}j "
+                            f"du {seg_start.strftime('%d/%m')} au {seg_end.strftime('%d/%m')} ({montant_tarif}€)")
+                    details.append(f"{prefixe}{libelle} : total de la période -> {montant_periode:.2f}€")
+
                 if jours_couverts < nb_jours_presence:
                     manquants = nb_jours_presence - jours_couverts
                     avertissement = (
@@ -127,8 +120,15 @@ class BailCalculator:
 
             curr += pas
 
-        logger.info(f"Total provisions calculées: {total_provisions:.2f}€")
-        return total_provisions, details
+        return total, details
+
+    @staticmethod
+    def calculer_provisions_mensuelles(bail, date_debut, date_fin, champ='charges'):
+        """Provisions sur charges (ou sur taxes, champ='taxes') dues entre deux dates : ce que les
+        quittances ont demandé. Voir calculer_du_sur_periode."""
+        if champ not in ('charges', 'taxes'):
+            raise ValueError(f"champ inconnu : {champ}")
+        return BailCalculator.calculer_du_sur_periode(bail, date_debut, date_fin, champ)
 
     @staticmethod
     def calculer_revision_irl(bail, nouvel_indice, ancien_indice=None, date_application=None):
@@ -250,6 +250,7 @@ class BailCalculator:
             )
 
         nb_jours_periode = (fin_periode - debut_periode).days + 1
+        # Sommes exactes des (montant x jours) : une seule division et un seul arrondi à la fin
         loyer = charges = taxes = Decimal('0')
         segments = []
         prochain_jour_attendu = debut
@@ -265,10 +266,9 @@ class BailCalculator:
                 raise TarificationNotFoundError(prochain_jour_attendu, bail)
 
             nb_jours = (seg_fin - seg_debut).days + 1
-            ratio = Decimal(nb_jours) / Decimal(nb_jours_periode)
-            loyer += tarif.loyer_hc * ratio
-            charges += tarif.charges * ratio
-            taxes += tarif.taxes * ratio
+            loyer += tarif.loyer_hc * nb_jours
+            charges += tarif.charges * nb_jours
+            taxes += tarif.taxes * nb_jours
             segments.append({'tarif': tarif, 'debut': seg_debut, 'fin': seg_fin, 'nb_jours': nb_jours})
             prochain_jour_attendu = seg_fin + timedelta(days=1)
 
@@ -276,9 +276,9 @@ class BailCalculator:
             raise TarificationNotFoundError(prochain_jour_attendu, bail)
 
         centime = Decimal('0.01')
-        loyer = loyer.quantize(centime, rounding=ROUND_HALF_UP)
-        charges = charges.quantize(centime, rounding=ROUND_HALF_UP)
-        taxes = taxes.quantize(centime, rounding=ROUND_HALF_UP)
+        loyer = (loyer / nb_jours_periode).quantize(centime, rounding=ROUND_HALF_UP)
+        charges = (charges / nb_jours_periode).quantize(centime, rounding=ROUND_HALF_UP)
+        taxes = (taxes / nb_jours_periode).quantize(centime, rounding=ROUND_HALF_UP)
         montant_tva = Decimal('0')
         if bail.soumis_tva:
             montant_tva = ((loyer + charges) * bail.taux_tva / 100).quantize(

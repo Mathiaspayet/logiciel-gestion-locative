@@ -484,6 +484,9 @@ class PDFGenerator:
                     if tva_bail and depense.montant_tva is None and not depense.est_une_taxe:
                         sans_tva_connue.append(depense.libelle)
                     part_theorique = (base * qp_valeur) / total_cle
+                    montant_affiche = format_euro(depense.montant)
+                    if tva_bail and base != depense.montant:
+                        montant_affiche = f"{format_euro(depense.montant)} TTC, {format_euro(base)} HT"
 
                     # LOGIQUE PRORATA INTELLIGENTE
                     if depense.date_debut and depense.date_fin:
@@ -500,22 +503,23 @@ class PDFGenerator:
                         if start_final <= end_final:
                             nb_jours_facturables = (end_final - start_final).days + 1
 
+                        # Une seule division (numérateur exact), puis un seul arrondi
                         part_reelle = (
-                            part_theorique * Decimal(nb_jours_facturables) / Decimal(duree_depense)
+                            (base * qp_valeur * nb_jours_facturables) / (total_cle * duree_depense)
                         ).quantize(CENTIME, rounding=ROUND_HALF_UP)
 
-                        details_calculs.append(f"[Dépense] {depense.libelle} ({format_euro(depense.montant)})")
+                        details_calculs.append(f"[Dépense] {depense.libelle} ({montant_affiche})")
                         details_calculs.append(f"  > Période facture : {depense.date_debut} au {depense.date_fin} ({duree_depense} jours)")
                         details_calculs.append(f"  > Intersection présence : {nb_jours_facturables} jours")
                         details_calculs.append(f"  > Calcul : {part_theorique:.2f}€ x ({nb_jours_facturables}/{duree_depense}) = {part_reelle:.2f}€")
                     else:
                         if not (date_debut <= depense.date <= date_fin):
                             continue
-                        part_reelle = (part_theorique * ratio_temps).quantize(
-                            CENTIME, rounding=ROUND_HALF_UP
-                        )
+                        part_reelle = (
+                            (base * qp_valeur * nb_jours_presence) / (total_cle * nb_jours_periode)
+                        ).quantize(CENTIME, rounding=ROUND_HALF_UP)
 
-                        details_calculs.append(f"[Dépense] {depense.libelle} ({format_euro(depense.montant)})")
+                        details_calculs.append(f"[Dépense] {depense.libelle} ({montant_affiche})")
                         details_calculs.append(f"  > Sans période (Date: {depense.date}) -> Lissage global")
                         details_calculs.append(f"  > Calcul : {part_theorique:.2f}€ x Ratio {ratio_temps:.4f} = {part_reelle:.2f}€")
 
@@ -588,33 +592,43 @@ class PDFGenerator:
                 continue
 
             quantite_reelle = Decimal(conso.quantite)
+            montant_exact = quantite_reelle * cle.prix_unitaire
 
             if conso.date_debut:
                 duree_conso = (conso.date_releve - conso.date_debut).days + 1
                 if duree_conso <= 0:
                     duree_conso = 1
 
-                start_inter = max(conso.date_debut, date_debut)
-                end_inter = min(conso.date_releve, date_fin)
+                # Jours du relevé dans la régularisation ET pendant la présence du locataire
+                start_inter = max(conso.date_debut, date_debut, debut_occup)
+                end_inter = min(conso.date_releve, date_fin, fin_occup)
 
                 nb_jours_conso = 0
                 if start_inter <= end_inter:
                     nb_jours_conso = (end_inter - start_inter).days + 1
 
+                # Une seule division pour le montant (numérateur exact)
+                montant_exact = (conso.quantite * nb_jours_conso * cle.prix_unitaire) / duree_conso
                 quantite_reelle = (
                     quantite_reelle * Decimal(nb_jours_conso) / Decimal(duree_conso)
                 )
 
                 details_calculs.append(f"[Conso] {cle.nom} (Relevé: {conso.quantite})")
                 details_calculs.append(f"  > Période relevé : {conso.date_debut} au {conso.date_releve} ({duree_conso} jours)")
-                details_calculs.append(f"  > Intersection régul : {nb_jours_conso} jours")
+                details_calculs.append(f"  > Jours dans la régularisation et la présence : {nb_jours_conso}")
                 details_calculs.append(f"  > Qté retenue : {conso.quantite:.2f} x ({nb_jours_conso}/{duree_conso}) = {quantite_reelle:.2f}")
             else:
-                details_calculs.append(f"[Conso] {cle.nom} (Relevé: {conso.quantite}) - 100% retenu")
+                # Relevé sans date de début : impossible de l'étaler. Il n'est compté que si
+                # le locataire était présent le jour du relevé.
+                if not (debut_occup <= conso.date_releve <= fin_occup):
+                    details_calculs.append(
+                        f"[Conso] {cle.nom} (Relevé du {conso.date_releve}: {conso.quantite}) - hors présence, non compté")
+                    continue
+                details_calculs.append(
+                    f"[Conso] {cle.nom} (Relevé: {conso.quantite}) - 100% retenu "
+                    "(pas de date de début : indiquer la date du relevé précédent pour un prorata)")
 
-            montant_conso = (quantite_reelle * cle.prix_unitaire).quantize(
-                CENTIME, rounding=ROUND_HALF_UP
-            )
+            montant_conso = montant_exact.quantize(CENTIME, rounding=ROUND_HALF_UP)
             total_part_locataire += montant_conso
 
             y = self._check_and_new_page(y)
@@ -718,6 +732,8 @@ class PDFGenerator:
         if enregistrer_historique:
             # Rejouer le meme decompte met a jour la ligne existante au lieu
             # d'empiler un doublon dans l'historique du bail.
+            ancienne = Regularisation.objects.filter(
+                bail=self.bail, date_debut=date_debut, date_fin=date_fin).first()
             regularisation, cree = Regularisation.objects.update_or_create(
                 bail=self.bail,
                 date_debut=date_debut,
@@ -729,6 +745,17 @@ class PDFGenerator:
                     'montant_tva': montant_tva,
                 },
             )
+            # Décompte déjà réglé dont le solde change : on garde la trace de l'ancien
+            # montant, pour que le complément (ou le trop-perçu) ne soit pas oublié.
+            self.solde_regle_modifie = None
+            if ancienne and ancienne.payee and ancienne.solde != regularisation.solde:
+                self.solde_regle_modifie = (ancienne.solde, regularisation.solde)
+                regularisation.notes = (
+                    (regularisation.notes + "\n" if regularisation.notes else "")
+                    + f"Recalculée le {timezone.localdate():%d/%m/%Y} alors qu'elle était marquée payée : "
+                      f"ancien solde {format_euro(ancienne.solde)}, nouveau solde {format_euro(regularisation.solde)} "
+                      f"(écart à régler : {format_euro(regularisation.solde - ancienne.solde)}).")
+                regularisation.save(update_fields=['notes'])
             regularisation.full_clean(exclude=['bail'])
             logger.info(
                 "Régularisation %s en base : solde=%s",
@@ -742,13 +769,16 @@ class PDFGenerator:
         self.p.setFont("Courier", 9)
         y_annex = 27*cm
 
-        for line in details_calculs:
-            self.p.drawString(2*cm, y_annex, line)
-            y_annex -= 0.5*cm
-            if y_annex < 2*cm:
-                self.p.showPage()
-                self.p.setFont("Courier", 9)
-                y_annex = 28*cm
+        import textwrap
+        for texte in details_calculs:
+            # Une ligne trop longue passe à la ligne au lieu de sortir de la page
+            for line in (textwrap.wrap(texte, width=98, subsequent_indent="      ") or [""]):
+                self.p.drawString(2*cm, y_annex, line)
+                y_annex -= 0.5*cm
+                if y_annex < 2*cm:
+                    self.p.showPage()
+                    self.p.setFont("Courier", 9)
+                    y_annex = 28*cm
 
         self.p.showPage()
         self.p.save()
