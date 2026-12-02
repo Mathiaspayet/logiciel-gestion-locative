@@ -50,29 +50,103 @@ def _apply_css(form_class):
 
 # ─── Depense ──────────────────────────────────────────────────────────────────
 
-class DepenseQuickForm(forms.ModelForm):
-    """Formulaire rapide d'ajout de depense, optimise mobile."""
+class DepenseQuickForm(forms.Form):
+    """Saisie rapide d'une facture (mobile) : à répartir, non récupérable, ou les deux.
 
-    class Meta:
-        model = Depense
-        fields = ['immeuble', 'libelle', 'montant', 'date', 'cle_repartition', 'date_debut', 'date_fin']
-        widgets = {
-            'immeuble': forms.Select(attrs={'class': INPUT_CLASS_MOBILE}),
-            'libelle': forms.TextInput(attrs={'class': INPUT_CLASS_MOBILE, 'placeholder': 'Ex: Facture EDF'}),
-            'montant': forms.NumberInput(attrs={'class': INPUT_CLASS_MOBILE, 'placeholder': '0,00', 'step': '0.01', 'inputmode': 'decimal'}),
-            'date': forms.DateInput(attrs={'class': INPUT_CLASS_MOBILE, 'type': 'date'}),
-            'cle_repartition': forms.Select(attrs={'class': INPUT_CLASS_MOBILE}),
-            'date_debut': forms.DateInput(attrs={'class': INPUT_CLASS_MOBILE, 'type': 'date'}),
-            'date_fin': forms.DateInput(attrs={'class': INPUT_CLASS_MOBILE, 'type': 'date'}),
-        }
+    - REPARTIR : dépense répartie entre les locataires par sa clé (régularisations) ;
+    - NON_RECUPERABLE : charge payée par le propriétaire (bilan fiscal, comptable) ;
+    - MIXTE : une partie à répartir (montant_a_repartir), le reste non récupérable
+      (ex. taxe foncière : la part ordures ménagères se répartit, le reste non).
+    """
+    NATURES = [
+        ('REPARTIR', "À répartir entre les locataires"),
+        ('NON_RECUPERABLE', "Non récupérable (payée par le propriétaire)"),
+        ('MIXTE', "Les deux (une partie à répartir, le reste non récupérable)"),
+    ]
+    nature = forms.ChoiceField(choices=NATURES, required=False, widget=forms.RadioSelect, initial='REPARTIR')
+    montant = forms.DecimalField(max_digits=10, decimal_places=2, min_value=0, label="Montant TTC")
+    libelle = forms.CharField(max_length=200, label="Description")
+    immeuble = forms.ModelChoiceField(queryset=Immeuble.objects.all(), label="Bien")
+    date = forms.DateField(label="Date de la facture")
+    cle_repartition = forms.ModelChoiceField(queryset=CleRepartition.objects.all(), required=False,
+                                             empty_label="-- Aucune --", label="Clé de répartition")
+    date_debut = forms.DateField(required=False, label="Début période")
+    date_fin = forms.DateField(required=False, label="Fin période")
+    montant_a_repartir = forms.DecimalField(max_digits=10, decimal_places=2, min_value=0, required=False,
+                                            label="Dont à répartir")
+    type_charge = forms.ChoiceField(choices=[('', '-- Choisir --')] + ChargeFiscale.TYPE_CHARGE_CHOICES,
+                                    required=False, label="Type de charge non récupérable")
+    justificatif = forms.FileField(required=False, label="Facture (photo ou PDF)",
+                                   widget=forms.ClearableFileInput(attrs={'accept': ','.join(EXTENSIONS_JUSTIFICATIF)}))
+    payee_compte_perso = forms.BooleanField(required=False, label="Payée depuis le compte personnel")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields['cle_repartition'].required = False
-        self.fields['cle_repartition'].empty_label = "-- Aucune --"
-        self.fields['date_debut'].required = False
-        self.fields['date_fin'].required = False
+        for nom, champ in self.fields.items():
+            if nom in ('nature', 'payee_compte_perso'):
+                continue
+            if isinstance(champ, forms.DateField):
+                champ.widget = forms.DateInput(attrs={'type': 'date'})
+            if isinstance(champ, forms.DecimalField):
+                champ.widget.attrs.update({'step': '0.01', 'inputmode': 'decimal', 'placeholder': '0,00'})
+            champ.widget.attrs.setdefault('class', INPUT_CLASS_MOBILE)
+        self.fields['libelle'].widget.attrs['placeholder'] = 'Ex: Facture EDF'
         _dates_au_format_iso(self)
+
+    def clean_justificatif(self):
+        return verifier_justificatif(self.cleaned_data.get('justificatif'))
+
+    def clean(self):
+        donnees = super().clean()
+        nature = donnees.get('nature') or 'REPARTIR'
+        donnees['nature'] = nature
+        montant = donnees.get('montant')
+        if nature in ('NON_RECUPERABLE', 'MIXTE') and not donnees.get('type_charge'):
+            self.add_error('type_charge', "Choisir le type de la charge non récupérable.")
+        if nature == 'MIXTE':
+            part = donnees.get('montant_a_repartir')
+            if part is None:
+                self.add_error('montant_a_repartir', "Indiquer la part à répartir entre les locataires.")
+            elif montant is not None and not 0 < part < montant:
+                self.add_error('montant_a_repartir', "La part à répartir doit être comprise entre 0 et le montant total.")
+        cle, immeuble = donnees.get('cle_repartition'), donnees.get('immeuble')
+        if cle and immeuble and cle.immeuble_id != immeuble.pk:
+            self.add_error('cle_repartition', "Cette clé de répartition appartient à un autre immeuble.")
+        if nature in ('REPARTIR', 'MIXTE') and not donnees.get('cle_repartition'):
+            self.add_error('cle_repartition', "Choisir la clé de répartition (sinon la dépense ne serait "
+                                              "comptée dans aucune régularisation).")
+        return donnees
+
+    def enregistrer(self):
+        """Crée la dépense et/ou la charge non récupérable. Returns: (depense, charge)."""
+        from django.db import transaction
+
+        d = self.cleaned_data
+        nature, montant = d['nature'], d['montant']
+        a_repartir = {'REPARTIR': montant, 'MIXTE': d.get('montant_a_repartir'), 'NON_RECUPERABLE': None}[nature]
+        non_recuperable = {'REPARTIR': None, 'MIXTE': montant - (d.get('montant_a_repartir') or 0),
+                           'NON_RECUPERABLE': montant}[nature]
+        depense = charge = None
+        with transaction.atomic():
+            if a_repartir is not None:
+                depense = Depense(immeuble=d['immeuble'], cle_repartition=d['cle_repartition'], date=d['date'],
+                                  libelle=d['libelle'], montant=a_repartir, date_debut=d.get('date_debut'),
+                                  date_fin=d.get('date_fin'), payee_compte_perso=d['payee_compte_perso'])
+                if d.get('justificatif'):
+                    depense.justificatif = d['justificatif']
+                depense.full_clean()
+                depense.save()
+            if non_recuperable is not None:
+                charge = ChargeFiscale(immeuble=d['immeuble'], type_charge=d['type_charge'], date_facture=d['date'],
+                                       annee=d['date'].year, montant=non_recuperable, libelle=d['libelle'],
+                                       payee_compte_perso=d['payee_compte_perso'])
+                if depense is not None and depense.justificatif:
+                    charge.justificatif.name = depense.justificatif.name  # même fichier, partagé
+                elif d.get('justificatif'):
+                    charge.justificatif = d['justificatif']
+                charge.full_clean()
+                charge.save()
+        return depense, charge
 
 
 # ─── Immeuble ─────────────────────────────────────────────────────────────────
@@ -393,9 +467,11 @@ class ProprietaireForm(forms.ModelForm):
 class ChargeFiscaleForm(forms.ModelForm):
     class Meta:
         model = ChargeFiscale
-        fields = ['immeuble', 'annee', 'type_charge', 'montant', 'libelle', 'justificatif', 'payee_compte_perso']
+        fields = ['immeuble', 'type_charge', 'date_facture', 'annee', 'montant', 'libelle', 'justificatif',
+                  'payee_compte_perso']
         widgets = {
             'montant': forms.NumberInput(attrs={'step': '0.01'}),
+            'date_facture': forms.DateInput(attrs={'type': 'date'}),
             'justificatif': forms.ClearableFileInput(
                 attrs={'accept': ','.join(EXTENSIONS_JUSTIFICATIF)}
             ),
@@ -404,8 +480,16 @@ class ChargeFiscaleForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['libelle'].required = False
+        self.fields['date_facture'].required = True
+        self.fields['annee'].required = False
         self.fields['justificatif'].required = False
         self.fields['justificatif'].help_text = "PDF, JPG ou PNG, 10 Mo maximum."
+
+    def clean(self):
+        donnees = super().clean()
+        if not donnees.get('annee') and donnees.get('date_facture'):
+            donnees['annee'] = donnees['date_facture'].year
+        return donnees
 
     def clean_justificatif(self):
         return verifier_justificatif(self.cleaned_data.get('justificatif'))

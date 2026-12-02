@@ -1098,7 +1098,7 @@ class ChargesFiscalesTests(ConnecteFixture):
     def _envoyer(self, nom_fichier, contenu=b'%PDF-1.4 test'):
         from django.core.files.uploadedfile import SimpleUploadedFile
         return self.client.post(f'/app/immeubles/{self.immeuble.pk}/charges-fiscales/creer/', {
-            'annee': '2024', 'type_charge': 'TAXE_FONCIERE', 'montant': '850',
+            'date_facture': '2024-10-15', 'type_charge': 'TAXE_FONCIERE', 'montant': '850',
             'libelle': 'Taxe fonciere 2024',
             'justificatif': SimpleUploadedFile(nom_fichier, contenu),
         })
@@ -1108,6 +1108,7 @@ class ChargesFiscalesTests(ConnecteFixture):
         self.assertEqual(reponse.status_code, 204)
         charge = ChargeFiscale.objects.get()
         self.assertEqual(charge.immeuble, self.immeuble)
+        self.assertEqual((charge.date_facture, charge.annee), (date(2024, 10, 15), 2024))  # année déduite
         self.assertTrue(Path(charge.justificatif.path).exists())
 
         bilan = FiscaliteCalculator.generer_bilan_fiscal(self.immeuble, 2024)
@@ -1363,6 +1364,13 @@ class EauTests(ConnecteFixture):
         # Le reste n'est compté que sur les jours couverts par une facture (01/01 - 30/09)
         self.assertEqual(round(calcul.m3_reste(), 6), Decimal("333.15"))
 
+    def test_facture_sans_m3_signalee(self):
+        from core.charges import charges_de_l_annee
+        Depense.objects.create(immeuble=self.immeuble, cle_repartition=self.eau, date=date(2025, 6, 1),
+                               libelle="Eau sans m3", montant=Decimal("300"))
+        self.assertTrue(any("sans m³" in a for a in self.calcul().alertes))
+        self.assertEqual(charges_de_l_annee(self.immeuble, 2025)['total_non_reparti'], Decimal("300"))
+
     def test_sous_compteurs_plus_hauts_que_le_compteur_general(self):
         Consommation.objects.create(local=self.b, cle_repartition=self.eau, date_releve=date(2025, 12, 31),
                                     index_debut=Decimal("54.4"), index_fin=Decimal("2000"))
@@ -1417,6 +1425,80 @@ class EauTests(ConnecteFixture):
         generales.local_du_reste = self.p
         with self.assertRaises(ValidationError):
             generales.full_clean()
+
+
+class ChargesNonRecuperablesTests(ConnecteFixture):
+    """Factures payées par le propriétaire : saisie rapide, onglet Charges, point comptable."""
+
+    def setUp(self):
+        super().setUp()
+        self.cle = CleRepartition.objects.create(immeuble=self.immeuble, nom="Generales")
+        QuotePart.objects.create(cle=self.cle, local=self.local, valeur=Decimal("100"))
+
+    def saisir(self, **valeurs):
+        donnees = {'immeuble': self.immeuble.pk, 'libelle': 'Facture', 'montant': '1200', 'date': '2025-10-15'}
+        donnees.update(valeurs)
+        return self.client.post('/app/depenses/ajouter/', donnees)
+
+    def test_saisie_rapide_selon_la_nature(self):
+        # À répartir : la clé est obligatoire
+        self.assertEqual(self.saisir(nature='REPARTIR').status_code, 200)
+        self.assertFalse(Depense.objects.exists())
+        self.assertEqual(self.saisir(nature='REPARTIR', cle_repartition=self.cle.pk).status_code, 302)
+        self.assertEqual(Depense.objects.get().montant, Decimal("1200"))
+        Depense.objects.all().delete()
+
+        # Non récupérable : pas de dépense, une charge datée, année fiscale déduite
+        self.assertEqual(self.saisir(nature='NON_RECUPERABLE').status_code, 200)  # type manquant
+        self.assertEqual(self.saisir(nature='NON_RECUPERABLE', type_charge='FRAIS_COMPTABLE',
+                                     libelle='Honoraires comptables').status_code, 302)
+        charge = ChargeFiscale.objects.get()
+        self.assertEqual((charge.date_facture, charge.annee, charge.montant), (date(2025, 10, 15), 2025, Decimal("1200")))
+        self.assertFalse(Depense.objects.exists())
+        ChargeFiscale.objects.all().delete()
+
+        # Les deux : taxe foncière dont 150 € d'ordures ménagères à répartir, même justificatif
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.assertEqual(self.saisir(nature='MIXTE', type_charge='TAXE_FONCIERE', cle_repartition=self.cle.pk,
+                                     montant_a_repartir='1200').status_code, 200)  # part >= total : refusée
+        reponse = self.saisir(nature='MIXTE', type_charge='TAXE_FONCIERE', cle_repartition=self.cle.pk,
+                              montant_a_repartir='150', libelle='Taxe fonciere 2025',
+                              justificatif=SimpleUploadedFile('taxe.pdf', b'%PDF-1.4 taxe'))
+        self.assertEqual(reponse.status_code, 302)
+        depense, charge = Depense.objects.get(), ChargeFiscale.objects.get()
+        self.assertEqual((depense.montant, charge.montant), (Decimal("150"), Decimal("1050")))
+        self.assertEqual(depense.justificatif.name, charge.justificatif.name)
+        self.assertTrue(Path(depense.justificatif.path).exists())
+
+    def test_onglet_charges_et_point_comptable(self):
+        from core import comptable
+        ChargeFiscale.objects.create(immeuble=self.immeuble, type_charge='ASSURANCE_PNO', annee=2025,
+                                     date_facture=date(2025, 2, 15), montant=Decimal("439.50"), libelle="PNO 2025")
+        html = self.client.get(f'/app/immeubles/{self.immeuble.pk}/tab/charges/?annee=2025').content.decode()
+        self.assertIn('Non récupérables 2025', html)
+        self.assertIn('PNO 2025', html)
+        self.assertIn('439,50', html)
+        # Saisie aujourd'hui, mais facture de février 2025 : point comptable du 1er trimestre 2025
+        ids = lambda annee, t: [l.get('charge_fiscale_id') for l in comptable.contenu(annee, t)['depenses_et_charges_sans_piece']]
+        self.assertEqual(len([i for i in ids(2025, 1) if i]), 1)
+        aujourd_hui = timezone.localdate()
+        self.assertEqual([i for i in ids(aujourd_hui.year, (aujourd_hui.month - 1) // 3 + 1) if i], [])
+
+    def test_reprise_des_charges_existantes(self):
+        import importlib
+        from django.apps import apps
+        migration = importlib.import_module('core.migrations.0026_charges_non_recuperables')
+        sans_piece = ChargeFiscale.objects.create(immeuble=self.immeuble, type_charge='TRAVAUX', annee=2024,
+                                                  montant=Decimal("100"))
+        avec_piece = ChargeFiscale.objects.create(immeuble=self.immeuble, type_charge='TRAVAUX', annee=2024,
+                                                  montant=Decimal("200"))
+        PieceRecue.objects.create(fichier='justificatifs/2024/x.jpg', nom_origine='x.jpg', empreinte='x' * 64,
+                                  statut='TRAITEE', charge_fiscale=avec_piece, date_document=date(2024, 3, 1))
+        migration.dater_les_charges_existantes(apps, None)
+        sans_piece.refresh_from_db()
+        avec_piece.refresh_from_db()
+        self.assertEqual(sans_piece.date_facture, timezone.localdate())
+        self.assertEqual(avec_piece.date_facture, date(2024, 3, 1))
 
 
 class AmortissementsEtVacancesTests(ConnecteFixture):
@@ -1827,6 +1909,7 @@ class McpOutilsTests(McpFixture):
         self.assertFalse(erreur, charges)
         self.assertEqual((charges["total_depenses"], charges["local"]["total"]), ("250.00", "250.00"))
         self.assertEqual(charges["depenses"][0]["part_du_local"], "250.00")
+        self.assertEqual(charges["non_recuperables"]["total"], "0.00")
         erreur, message = self.outil(self.jeton, "lire_charges", immeuble_id=self.immeuble.pk, local_id=9999)
         self.assertTrue(erreur)
 

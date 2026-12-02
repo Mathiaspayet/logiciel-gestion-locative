@@ -152,8 +152,11 @@ TYPES = {
         m.EstimationValeur, f.EstimationValeurForm, "Estimation de valeur",
         "Valeur estimée d'un immeuble à une date.", parent='immeuble'),
     'charge_fiscale': TypeDeFiche(
-        m.ChargeFiscale, f.ChargeFiscaleForm, "Charge fiscale déductible",
-        "Charge non récupérable pour le bilan fiscal (taxe foncière, assurance PNO, travaux...).",
+        m.ChargeFiscale, f.ChargeFiscaleForm, "Charge non récupérable (propriétaire)",
+        "Facture payée par le propriétaire et jamais refacturée aux locataires (taxe foncière hors ordures "
+        "ménagères, assurance PNO, travaux, frais comptables...) : reprise dans le bilan fiscal et dans le "
+        "point trimestriel au comptable (trimestre de date_facture ; annee = année fiscale, par défaut "
+        "celle de la facture).",
         parent='immeuble', exclus=('justificatif',)),
     'amortissement': TypeDeFiche(
         m.Amortissement, f.AmortissementForm, "Amortissement (LMNP)",

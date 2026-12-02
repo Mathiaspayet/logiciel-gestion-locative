@@ -218,13 +218,22 @@ def dashboard_view(request):
 def depense_quick_add_view(request):
     """Formulaire rapide d'ajout de dépense (mobile-first)."""
     if request.method == 'POST':
-        form = DepenseQuickForm(request.POST)
+        form = DepenseQuickForm(request.POST, request.FILES)
         if form.is_valid():
-            depense = form.save()
-            messages.success(request, f'Depense "{depense.libelle}" enregistree ({depense.montant} \u20ac).')
-            return redirect('app_dashboard')
+            try:
+                depense, charge = form.enregistrer()
+            except ValidationError as erreur:
+                form.add_error(None, erreur)
+            else:
+                faits = []
+                if depense:
+                    faits.append(f"{depense.montant} € à répartir (clé {depense.cle_repartition.nom})")
+                if charge:
+                    faits.append(f"{charge.montant} € non récupérables ({charge.get_type_charge_display()})")
+                messages.success(request, f'« {form.cleaned_data["libelle"]} » enregistrée : ' + " ; ".join(faits) + ".")
+                return redirect('app_dashboard')
     else:
-        form = DepenseQuickForm(initial={'date': timezone.localdate()})
+        form = DepenseQuickForm(initial={'date': timezone.localdate(), 'nature': 'REPARTIR'})
 
     return render(request, 'app/depenses/quick_add.html', {'form': form})
 
@@ -1271,9 +1280,9 @@ def charge_fiscale_create_view(request, immeuble_pk):
     """Creer une charge fiscale deductible, avec justificatif (modal HTMX)."""
     immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
     return _formulaire_modal(
-        request, ChargeFiscaleForm, f'Nouvelle charge fiscale - {immeuble.nom}',
+        request, ChargeFiscaleForm, f'Nouvelle charge non récupérable - {immeuble.nom}',
         f'/app/immeubles/{immeuble_pk}/charges-fiscales/creer/',
-        parent=('immeuble', immeuble), initial={'annee': timezone.localdate().year},
+        parent=('immeuble', immeuble), initial={'date_facture': timezone.localdate()},
     )
 
 
@@ -1282,7 +1291,7 @@ def charge_fiscale_edit_view(request, pk):
     """Modifier une charge fiscale (modal HTMX)."""
     charge = get_object_or_404(ChargeFiscale.objects.select_related('immeuble'), pk=pk)
     return _formulaire_modal(
-        request, ChargeFiscaleForm, 'Modifier la charge fiscale',
+        request, ChargeFiscaleForm, 'Modifier la charge non récupérable',
         f'/app/charges-fiscales/{pk}/modifier/', instance=charge,
         parent=('immeuble', charge.immeuble),
     )

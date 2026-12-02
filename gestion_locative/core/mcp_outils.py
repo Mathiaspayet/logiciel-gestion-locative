@@ -389,7 +389,8 @@ def lire_finances(utilisateur, immeuble_id, annee=None):
 
 @outil(
     "lire_charges", "Charges d'une année et part de chaque local",
-    "Comme l'onglet Charges de l'immeuble : dépenses datées de l'année, totaux par clé de "
+    "Comme l'onglet Charges de l'immeuble : charges non récupérables de l'année (payées par le "
+    "propriétaire, pour le bilan fiscal et la comptable), dépenses à répartir datées de l'année, totaux par clé de "
     "répartition, montant non réparti (sans clé, ou clé sans quote-part), et part de chaque local "
     "(quote-part de la clé + relevés de compteurs au prix unitaire). Avec local_id : la part de ce "
     "local sur chaque dépense. La régularisation d'un bail applique en plus la période de chaque "
@@ -421,6 +422,12 @@ def lire_charges(utilisateur, immeuble_id, annee=None, local_id=None):
         "par_local": [{"local_id": l['local'].pk, "porte": l['local'].numero_porte,
                        "depenses": l['depenses'], "compteurs": l['consommations'], "total": l['total']}
                       for l in resultat['par_local']],
+        "non_recuperables": {
+            "total": resultat['total_non_recuperable'],
+            "charges": [{"id": c.pk, "date_facture": c.date_facture, "type": c.get_type_charge_display(),
+                         "libelle": c.libelle or None, "montant": c.montant, "justificatif": bool(c.justificatif),
+                         "payee_compte_perso": c.payee_compte_perso} for c in resultat['non_recuperables']],
+        },
     }
     if local:
         reponse["local"] = {"id": local.pk, "porte": local.numero_porte, **resultat['part_local']}
@@ -959,7 +966,7 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
         depense.save()
         resultat.append(f"dépense n° {depense.pk} ({_euros(a_repartir)}, clé {cle.nom})")
     if deductible is not None:
-        charge = ChargeFiscale(immeuble=immeuble, type_charge=type_charge_fiscale, annee=annee,
+        charge = ChargeFiscale(immeuble=immeuble, type_charge=type_charge_fiscale, annee=annee, date_facture=date_facture,
                                montant=deductible, libelle=libelle, payee_compte_perso=payee_compte_perso)
         charge.justificatif.name = piece.fichier.name
         _valider(charge)

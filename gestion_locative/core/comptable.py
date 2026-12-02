@@ -81,6 +81,12 @@ def _pieces(debut, fin):
     return sorted(candidates, key=_date_piece)
 
 
+def _charges_du_trimestre(charges, debut, fin):
+    """Charges non récupérables saisies sans pièce, rangées par date de facture (à défaut : de saisie)."""
+    return charges.filter(pieces__isnull=True).filter(
+        Q(date_facture__range=(debut, fin)) | Q(date_facture__isnull=True, date_creation__date__range=(debut, fin)))
+
+
 def contenu(annee, trimestre):
     """Tout ce qui concerne le trimestre, pour le point au comptable."""
     from .calculators import BailCalculator
@@ -106,11 +112,10 @@ def contenu(annee, trimestre):
          "payee_compte_perso": d.payee_compte_perso, "justificatif": bool(d.justificatif)}
         for d in Depense.objects.select_related('immeuble').filter(date__range=(debut, fin), pieces__isnull=True)
     ] + [
-        {"charge_fiscale_id": c.pk, "date": c.date_creation.date(), "immeuble": c.immeuble.nom,
+        {"charge_fiscale_id": c.pk, "date": c.date_comptable, "immeuble": c.immeuble.nom,
          "libelle": c.libelle or c.get_type_charge_display(), "montant": c.montant,
          "payee_compte_perso": c.payee_compte_perso, "justificatif": bool(c.justificatif)}
-        for c in ChargeFiscale.objects.select_related('immeuble').filter(
-            date_creation__date__range=(debut, fin), pieces__isnull=True)
+        for c in _charges_du_trimestre(ChargeFiscale.objects.select_related('immeuble'), debut, fin)
     ]
 
     loyers_tva = []
@@ -250,7 +255,7 @@ def fichiers(annee, trimestre):
             ajouter("Documents", f"{_date_piece(piece):%Y-%m-%d} {piece.nom_origine}", contenu_piece)
 
     for objet in list(Depense.objects.filter(date__range=(debut, fin), pieces__isnull=True)) + list(
-            ChargeFiscale.objects.filter(date_creation__date__range=(debut, fin), pieces__isnull=True)):
+            _charges_du_trimestre(ChargeFiscale.objects.all(), debut, fin)):
         if objet.justificatif:
             try:
                 with objet.justificatif.open('rb') as f:

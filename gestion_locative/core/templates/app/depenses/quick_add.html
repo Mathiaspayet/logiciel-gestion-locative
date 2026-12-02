@@ -1,96 +1,101 @@
 {% extends "app/base.html" %}
 {% load app_filters %}
 
-{% block title %}Ajouter une depense - Gestion Locative{% endblock %}
-{% block page_title %}Nouvelle depense{% endblock %}
+{% block title %}Ajouter une facture - Gestion Locative{% endblock %}
+{% block page_title %}Nouvelle facture{% endblock %}
 
 {% block content %}
 <div class="max-w-lg mx-auto">
-    <form method="post" class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+    <form method="post" enctype="multipart/form-data" id="saisie-rapide"
+          class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
         {% csrf_token %}
 
         <div class="p-5 space-y-4">
             {% if form.errors %}
             <div class="px-4 py-3 rounded-lg bg-red-50 text-red-700 text-sm border border-red-200">
                 Veuillez corriger les erreurs ci-dessous.
+                {% for erreur in form.non_field_errors %}<br>{{ erreur }}{% endfor %}
             </div>
             {% endif %}
 
-            <!-- Montant (en premier, le plus important sur mobile) -->
+            <!-- Nature de la facture -->
+            <fieldset>
+                <legend class="block text-sm font-medium text-gray-700 mb-2">Cette facture est...</legend>
+                <div class="space-y-2">
+                    {% for choix in form.nature %}
+                    <label class="flex items-start gap-3 p-3 border border-gray-200 rounded-lg cursor-pointer has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50">
+                        {{ choix.tag }}
+                        <span class="text-sm text-gray-800">{{ choix.choice_label }}</span>
+                    </label>
+                    {% endfor %}
+                </div>
+                <p class="mt-2 text-xs text-gray-500">« Non récupérable » : payée par le propriétaire, jamais refacturée aux
+                    locataires. Elle part dans le bilan fiscal et dans le point trimestriel de la comptable.</p>
+            </fieldset>
+
             <div>
-                <label for="id_montant" class="block text-sm font-medium text-gray-700 mb-1">
-                    Montant *
-                </label>
+                <label for="id_montant" class="block text-sm font-medium text-gray-700 mb-1">Montant TTC *</label>
                 {{ form.montant }}
-                {% if form.montant.errors %}
-                <p class="mt-1 text-sm text-red-600">{{ form.montant.errors.0 }}</p>
-                {% endif %}
+                {% if form.montant.errors %}<p class="mt-1 text-sm text-red-600">{{ form.montant.errors.0 }}</p>{% endif %}
             </div>
-
-            <!-- Libelle -->
             <div>
-                <label for="id_libelle" class="block text-sm font-medium text-gray-700 mb-1">
-                    Description *
-                </label>
+                <label for="id_libelle" class="block text-sm font-medium text-gray-700 mb-1">Description *</label>
                 {{ form.libelle }}
-                {% if form.libelle.errors %}
-                <p class="mt-1 text-sm text-red-600">{{ form.libelle.errors.0 }}</p>
-                {% endif %}
+                {% if form.libelle.errors %}<p class="mt-1 text-sm text-red-600">{{ form.libelle.errors.0 }}</p>{% endif %}
             </div>
-
-            <!-- Immeuble -->
             <div>
-                <label for="id_immeuble" class="block text-sm font-medium text-gray-700 mb-1">
-                    Bien *
-                </label>
+                <label for="id_immeuble" class="block text-sm font-medium text-gray-700 mb-1">Bien *</label>
                 {{ form.immeuble }}
-                {% if form.immeuble.errors %}
-                <p class="mt-1 text-sm text-red-600">{{ form.immeuble.errors.0 }}</p>
-                {% endif %}
+                {% if form.immeuble.errors %}<p class="mt-1 text-sm text-red-600">{{ form.immeuble.errors.0 }}</p>{% endif %}
             </div>
-
-            <!-- Date -->
             <div>
-                <label for="id_date" class="block text-sm font-medium text-gray-700 mb-1">
-                    Date *
-                </label>
+                <label for="id_date" class="block text-sm font-medium text-gray-700 mb-1">Date de la facture *</label>
                 {{ form.date }}
-                {% if form.date.errors %}
-                <p class="mt-1 text-sm text-red-600">{{ form.date.errors.0 }}</p>
-                {% endif %}
+                {% if form.date.errors %}<p class="mt-1 text-sm text-red-600">{{ form.date.errors.0 }}</p>{% endif %}
             </div>
 
-            <!-- Section optionnelle (repliable) -->
-            <details class="border border-gray-200 rounded-lg">
-                <summary class="px-4 py-3 text-sm font-medium text-gray-600 cursor-pointer select-none">
-                    Options avancees
-                </summary>
-                <div class="px-4 pb-4 pt-2 space-y-4 border-t border-gray-100">
-                    <!-- Cle de repartition -->
+            <!-- Partie à répartir -->
+            <div data-pour="REPARTIR MIXTE" class="space-y-4 border-t border-gray-100 pt-4">
+                <div data-pour="MIXTE">
+                    <label for="id_montant_a_repartir" class="block text-sm font-medium text-gray-700 mb-1">Dont à répartir entre les locataires *</label>
+                    {{ form.montant_a_repartir }}
+                    <p class="mt-1 text-xs text-gray-500">Le reste du montant sera une charge non récupérable.</p>
+                    {% if form.montant_a_repartir.errors %}<p class="mt-1 text-sm text-red-600">{{ form.montant_a_repartir.errors.0 }}</p>{% endif %}
+                </div>
+                <div>
+                    <label for="id_cle_repartition" class="block text-sm font-medium text-gray-700 mb-1">Clé de répartition *</label>
+                    {{ form.cle_repartition }}
+                    {% if form.cle_repartition.errors %}<p class="mt-1 text-sm text-red-600">{{ form.cle_repartition.errors.0 }}</p>{% endif %}
+                </div>
+                <div class="grid grid-cols-2 gap-3">
                     <div>
-                        <label for="id_cle_repartition" class="block text-sm font-medium text-gray-700 mb-1">
-                            Cle de repartition
-                        </label>
-                        {{ form.cle_repartition }}
+                        <label for="id_date_debut" class="block text-sm font-medium text-gray-700 mb-1">Début période</label>
+                        {{ form.date_debut }}
                     </div>
-
-                    <!-- Periode -->
-                    <div class="grid grid-cols-2 gap-3">
-                        <div>
-                            <label for="id_date_debut" class="block text-sm font-medium text-gray-700 mb-1">
-                                Debut periode
-                            </label>
-                            {{ form.date_debut }}
-                        </div>
-                        <div>
-                            <label for="id_date_fin" class="block text-sm font-medium text-gray-700 mb-1">
-                                Fin periode
-                            </label>
-                            {{ form.date_fin }}
-                        </div>
+                    <div>
+                        <label for="id_date_fin" class="block text-sm font-medium text-gray-700 mb-1">Fin période</label>
+                        {{ form.date_fin }}
                     </div>
                 </div>
-            </details>
+            </div>
+
+            <!-- Partie non récupérable -->
+            <div data-pour="NON_RECUPERABLE MIXTE" class="border-t border-gray-100 pt-4">
+                <label for="id_type_charge" class="block text-sm font-medium text-gray-700 mb-1">Type de charge non récupérable *</label>
+                {{ form.type_charge }}
+                {% if form.type_charge.errors %}<p class="mt-1 text-sm text-red-600">{{ form.type_charge.errors.0 }}</p>{% endif %}
+            </div>
+
+            <div class="border-t border-gray-100 pt-4 space-y-3">
+                <div>
+                    <label for="id_justificatif" class="block text-sm font-medium text-gray-700 mb-1">Facture (photo ou PDF)</label>
+                    {{ form.justificatif }}
+                    {% if form.justificatif.errors %}<p class="mt-1 text-sm text-red-600">{{ form.justificatif.errors.0 }}</p>{% endif %}
+                </div>
+                <label class="flex items-center gap-2 text-sm text-gray-700">
+                    {{ form.payee_compte_perso }} Payée depuis le compte personnel
+                </label>
+            </div>
         </div>
 
         <!-- Boutons (sticky en bas sur mobile) -->
@@ -106,4 +111,20 @@
         </div>
     </form>
 </div>
+
+<script>
+// N'afficher que les champs utiles selon la nature choisie.
+(function () {
+    const formulaire = document.getElementById('saisie-rapide');
+    function afficher() {
+        const choisi = formulaire.querySelector('input[name="nature"]:checked');
+        const nature = choisi ? choisi.value : 'REPARTIR';
+        formulaire.querySelectorAll('[data-pour]').forEach(function (bloc) {
+            bloc.hidden = !bloc.dataset.pour.split(' ').includes(nature);
+        });
+    }
+    formulaire.addEventListener('change', afficher);
+    afficher();
+})();
+</script>
 {% endblock %}
