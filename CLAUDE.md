@@ -87,4 +87,9 @@ charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
   « non suivi par le comptable » : exclus du point trimestriel (`comptable.py`).
 - Sauvegardes (`core/sauvegardes.py`) : dossier `/sauvegardes` réservé à
   l'application, qui n'y supprime que ses propres fichiers
-  `gestion_locative_*.tar.gz`.
+  `gestion_locative_*.tar.gz`. Sauvegarde allégée (réglage
+  `sauvegarde_allegee`) : un fichier de media identique (SHA-256) à un fichier
+  du dossier d'archives d'un bien n'est pas recopié, mais listé dans
+  `justificatifs_dans_les_archives.json` ; `restaurer_justificatifs` le remet
+  (vérifié, sans jamais écraser). Justificatifs des formulaires copiés dans les
+  archives du bien par `core/justificatifs.py` (anciens : `archiver_justificatifs`).

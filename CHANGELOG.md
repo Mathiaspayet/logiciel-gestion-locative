@@ -1,5 +1,21 @@
 # Changelog - Gestion Locative
 
+## [2026-12-03] - Sauvegarde allégée
+
+- La sauvegarde de chaque nuit ne recopie plus les justificatifs déjà rangés, **à
+  l'identique** (même empreinte SHA-256), dans le dossier d'archives d'un bien :
+  ce dossier est sauvegardé par le NAS. Elle en garde la liste
+  (`justificatifs_dans_les_archives.json`). Réglage « Sauvegarde allégée » dans
+  Réglages (activé par défaut) ; archives inaccessibles → sauvegarde complète.
+- Nouvelle commande `restaurer_justificatifs` : après une restauration, remet
+  ces justificatifs depuis les archives (retrouvés par leur contenu s'ils ont été
+  déplacés, vérifiés, jamais d'écrasement). Script de restauration du guide NAS
+  mis à jour.
+- Les justificatifs envoyés par les formulaires (dépense, charge non
+  récupérable, saisie rapide, relevé du syndic) sont aussi copiés dans les
+  archives du bien (`<AAAA>/<Type>/`). Commande `archiver_justificatifs` (aperçu,
+  puis `--apply`) pour ceux enregistrés avant.
+
 ## [2026-12-03] - Archives rangées par année et par type
 
 - Après l'aperçu sur les vraies archives : les frais bancaires (charge

@@ -620,10 +620,11 @@ class MotDePasseForm(PasswordChangeForm):
 class ReglagesSauvegardeForm(forms.ModelForm):
     class Meta:
         model = Reglages
-        fields = ['sauvegarde_active', 'sauvegarde_heure', 'sauvegarde_nombre_a_garder']
+        fields = ['sauvegarde_active', 'sauvegarde_heure', 'sauvegarde_nombre_a_garder', 'sauvegarde_allegee']
         widgets = {
             'sauvegarde_heure': forms.TimeInput(attrs={'type': 'time'}, format='%H:%M'),
             'sauvegarde_active': forms.CheckboxInput(attrs={'class': 'w-4 h-4'}),
+            'sauvegarde_allegee': forms.CheckboxInput(attrs={'class': 'w-4 h-4'}),
         }
 
 

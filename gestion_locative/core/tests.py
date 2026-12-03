@@ -3948,3 +3948,266 @@ class MigrationDesArchivesTests(FacturesFixture):
         self.assertFalse((self.dossier / "2026" / "Banque" / "2026-10 Releve.csv").exists())
         self.piece.refresh_from_db()
         self.assertEqual(self.piece.chemin_archive, "Residence A/Factures/2026-10 Releve.csv")
+
+
+# ─── Sauvegarde allégée : justificatifs déjà dans les archives des biens ─────
+
+class SauvegardeAllegeeTests(FacturesFixture):
+    """Un justificatif identique à un fichier des archives d'un bien n'est pas recopié
+    dans la sauvegarde ; il est listé, et restaurer_justificatifs le remet en place."""
+
+    def setUp(self):
+        import sqlite3
+        super().setUp()
+        self.immeuble.dossier_archives = "Residence A/Factures"
+        self.immeuble.save()
+        self.travail = Path(tempfile.mkdtemp())
+        self.cible = self.travail / "sauvegardes"
+        self.cible.mkdir()
+        base = self.travail / "db.sqlite3"
+        connexion = sqlite3.connect(base)
+        connexion.execute("CREATE TABLE t (x INTEGER)")
+        connexion.commit()
+        connexion.close()
+        self.reglages_sauvegardes = override_settings(SAUVEGARDES_DIR=self.cible)
+        self.reglages_sauvegardes.enable()
+        from core import sauvegardes
+        self.base = mock.patch.object(sauvegardes, "chemin_base", return_value=base)
+        self.base.start()
+
+        # Dans l'application : A a une copie dans les archives du bien, B non,
+        # C a la même taille que A mais un autre contenu.
+        self.contenu_a, self.contenu_b, self.contenu_c = b"%PDF facture A", b"%PDF facture B !", b"%PDF facture C"
+        (self.media / "justificatifs" / "2026").mkdir(parents=True)
+        (self.media / "justificatifs_fiscaux").mkdir()
+        (self.media / "justificatifs" / "2026" / "piece_a.pdf").write_bytes(self.contenu_a)
+        (self.media / "justificatifs" / "2026" / "piece_b.pdf").write_bytes(self.contenu_b)
+        (self.media / "justificatifs_fiscaux" / "taxe.pdf").write_bytes(self.contenu_c)
+        self.copie_a = self.archives / "Residence A" / "Factures" / "2026" / "Énergie" / "2026-11-27 EDF.pdf"
+        self.copie_a.parent.mkdir(parents=True)
+        self.copie_a.write_bytes(self.contenu_a)
+        # B est copié ailleurs que dans le dossier d'un bien, ou dans un dossier technique : ne compte pas
+        (self.archives / "Autre bien" / "b.pdf").write_bytes(self.contenu_b)
+        (self.archives / "Residence A" / "Factures" / "@eaDir").mkdir()
+        (self.archives / "Residence A" / "Factures" / "@eaDir" / "b.pdf").write_bytes(self.contenu_b)
+
+    def tearDown(self):
+        self.base.stop()
+        self.reglages_sauvegardes.disable()
+        shutil.rmtree(self.travail, ignore_errors=True)
+        super().tearDown()
+
+    def sauvegarder(self, alleger=True):
+        from core import sauvegardes
+        chemin, resultat = sauvegardes.creer_sauvegarde(alleger=alleger)
+        with tarfile.open(chemin) as archive:
+            noms = set(archive.getnames())
+            manifeste = (json.loads(archive.extractfile(sauvegardes.MANIFESTE).read())
+                         if sauvegardes.MANIFESTE in noms else None)
+        return chemin, resultat, noms, manifeste
+
+    def restaurer(self, source):
+        sortie = io.StringIO()
+        call_command("restaurer_justificatifs", str(source), stdout=sortie)
+        return sortie.getvalue()
+
+    def test_sauvegarde_allegee_puis_restauration(self):
+        import hashlib
+        chemin, resultat, noms, manifeste = self.sauvegarder()
+        self.assertNotIn("media/justificatifs/2026/piece_a.pdf", noms)
+        self.assertIn("media/justificatifs/2026/piece_b.pdf", noms)
+        self.assertIn("media/justificatifs_fiscaux/taxe.pdf", noms)
+        self.assertIn("db.sqlite3", noms)
+        self.assertEqual((resultat["nb_justificatifs"], resultat["nb_dans_les_archives"]), (2, 1))
+        self.assertEqual(manifeste["dossiers_archives"], ["Residence A/Factures"])
+        self.assertEqual(manifeste["fichiers"], [{
+            "media": "justificatifs/2026/piece_a.pdf",
+            "archive": "Residence A/Factures/2026/Énergie/2026-11-27 EDF.pdf",
+            "sha256": hashlib.sha256(self.contenu_a).hexdigest(),
+            "taille": len(self.contenu_a),
+        }])
+
+        # Sauvegarde complète : tout y est, pas de liste
+        complete, resultat_complet, noms_complets, manifeste_complet = self.sauvegarder(alleger=False)
+        self.assertIn("media/justificatifs/2026/piece_a.pdf", noms_complets)
+        self.assertIsNone(manifeste_complet)
+        self.assertEqual(resultat_complet["nb_justificatifs"], 3)
+        self.assertIn("rien à recopier", self.restaurer(complete))
+
+        # Perte de l'application : on restaure la sauvegarde allégée...
+        shutil.rmtree(self.media)
+        with tarfile.open(chemin) as archive:
+            archive.extractall(self.travail / "extrait")
+        shutil.copytree(self.travail / "extrait" / "media", self.media)
+        self.assertFalse((self.media / "justificatifs" / "2026" / "piece_a.pdf").exists())
+        # ... puis on remet les justificatifs rangés dans les archives (simple nom de la sauvegarde)
+        texte = self.restaurer(chemin.name)
+        self.assertIn("✅ 1 recopié(s)", texte)
+        self.assertEqual((self.media / "justificatifs" / "2026" / "piece_a.pdf").read_bytes(), self.contenu_a)
+        self.assertEqual((self.media / "justificatifs" / "2026" / "piece_b.pdf").read_bytes(), self.contenu_b)
+        # Relancer ne change rien ; les archives n'ont pas bougé
+        self.assertIn("1 déjà en place", self.restaurer(chemin))
+        self.assertEqual(self.copie_a.read_bytes(), self.contenu_a)
+
+    def test_copie_deplacee_retrouvee_par_son_empreinte(self):
+        chemin, _, _, _ = self.sauvegarder()
+        (self.media / "justificatifs" / "2026" / "piece_a.pdf").unlink()
+        ailleurs = self.archives / "Residence A" / "Factures" / "2025" / "Divers"
+        ailleurs.mkdir(parents=True)
+        self.copie_a.rename(ailleurs / "renomme.pdf")
+        self.assertIn("✅ 1 recopié(s)", self.restaurer(chemin))
+        self.assertEqual((self.media / "justificatifs" / "2026" / "piece_a.pdf").read_bytes(), self.contenu_a)
+
+        # Déplacée hors du dossier du bien : retrouvée en dernier recours dans toutes les archives
+        (self.media / "justificatifs" / "2026" / "piece_a.pdf").unlink()
+        (ailleurs / "renomme.pdf").rename(self.archives / "Autre bien" / "a.pdf")
+        self.assertIn("✅ 1 recopié(s)", self.restaurer(chemin))
+
+    def test_copie_modifiee_ou_fichier_different_jamais_ecrase(self):
+        chemin, _, _, _ = self.sauvegarder()
+        (self.media / "justificatifs" / "2026" / "piece_a.pdf").unlink()
+        self.copie_a.write_bytes(b"%PDF modifie!")  # même taille, autre contenu
+        texte = self.restaurer(chemin)
+        self.assertIn("1 introuvable(s)", texte)
+        self.assertIn("Residence A/Factures/2026/Énergie/2026-11-27 EDF.pdf", texte)
+        self.assertFalse((self.media / "justificatifs" / "2026" / "piece_a.pdf").exists())
+
+        (self.media / "justificatifs" / "2026" / "piece_a.pdf").write_bytes(b"autre version")
+        self.assertIn("1 déjà présent(s) avec un autre contenu", self.restaurer(chemin))
+        self.assertEqual((self.media / "justificatifs" / "2026" / "piece_a.pdf").read_bytes(), b"autre version")
+
+    def test_liste_lue_sur_l_entree_standard_et_chemins_refuses(self):
+        import hashlib
+        liste = {"fichiers": [
+            {"media": "../../hors_media.pdf", "archive": "Residence A/Factures/2026/Énergie/2026-11-27 EDF.pdf",
+             "sha256": hashlib.sha256(self.contenu_a).hexdigest(), "taille": len(self.contenu_a)},
+            {"media": "justificatifs/2026/nouveau.pdf", "archive": "../../etc/passwd",
+             "sha256": hashlib.sha256(self.contenu_a).hexdigest(), "taille": len(self.contenu_a)},
+        ]}
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(liste))):
+            texte = self.restaurer("-")
+        self.assertIn("1 ignoré(s) : chemin invalide", texte)
+        self.assertFalse((self.media.parent / "hors_media.pdf").exists())
+        # Chemin d'archive refusé : la copie est retrouvée par son empreinte dans le dossier du bien
+        self.assertEqual((self.media / "justificatifs" / "2026" / "nouveau.pdf").read_bytes(), self.contenu_a)
+
+    def test_archives_inaccessibles_sauvegarde_complete(self):
+        with override_settings(ARCHIVES_DIR=self.travail / "pas_monte"):
+            _, resultat, noms, manifeste = self.sauvegarder()
+        self.assertIn("media/justificatifs/2026/piece_a.pdf", noms)
+        self.assertIsNone(manifeste)
+        self.assertEqual(resultat["nb_dans_les_archives"], 0)
+
+    def test_reglage_et_message_de_la_page_reglages(self):
+        from core import sauvegardes
+        from core.models import Reglages
+        reussite, message = sauvegardes.executer()
+        self.assertTrue(reussite, message)
+        self.assertIn("1 justificatif(s) déjà dans les archives des biens, non recopié(s)", message)
+
+        self.client.force_login(self.user)
+        self.assertContains(self.client.get("/app/reglages/"), "Sauvegarde allégée")
+        self.client.post("/app/reglages/", {"enregistrer_sauvegarde": "1", "sauvegarde_active": "on",
+                                            "sauvegarde_heure": "03:00", "sauvegarde_nombre_a_garder": "30"})
+        self.assertFalse(Reglages.charger().sauvegarde_allegee)  # case décochée
+        reussite, message = sauvegardes.executer()
+        self.assertNotIn("non recopié", message)
+        with tarfile.open(self.cible / sauvegardes.lister()[0]["nom"]) as archive:
+            self.assertIn("media/justificatifs/2026/piece_a.pdf", archive.getnames())
+
+
+class JustificatifsDansLesArchivesTests(FacturesFixture):
+    """Un justificatif envoyé par un formulaire est aussi copié dans les archives du bien."""
+
+    def setUp(self):
+        super().setUp()
+        self.immeuble.dossier_archives = "Residence A/Factures"
+        self.immeuble.save()
+        self.dossier = self.archives / "Residence A" / "Factures"
+        self.client.force_login(self.user)
+
+    def nouvelle_depense(self, nom, contenu, **champs):
+        donnees = {"immeuble": self.immeuble.pk, "libelle": "Facture EDF", "montant": "87.30",
+                   "date": "2026-11-27", "cle_repartition": self.cle.pk,
+                   "justificatif": SimpleUploadedFile(nom, contenu, content_type="application/pdf")}
+        donnees.update(champs)
+        return self.client.post(f"/app/immeubles/{self.immeuble.pk}/depenses/creer/", donnees)
+
+    def test_depense_du_formulaire_copiee_une_seule_fois(self):
+        contenu = pdf_de_facture()
+        self.assertEqual(self.nouvelle_depense("facture.pdf", contenu).status_code, 204)
+        # Clé « Electricite communs » : rangée dans Énergie, à l'année de la facture
+        copie = self.dossier / "2026" / "Énergie" / "2026-11-27 Facture EDF - 87,30 €.pdf"
+        self.assertEqual(copie.read_bytes(), contenu)
+        # Le même fichier pour une autre dépense : pas de deuxième copie
+        self.nouvelle_depense("facture.pdf", contenu, libelle="Autre libelle")
+        self.assertEqual(len(list((self.dossier / "2026").rglob("*.pdf"))), 1)
+        # Modifier la dépense sans changer le fichier : rien de plus
+        depense = Depense.objects.first()
+        self.client.post(f"/app/depenses/{depense.pk}/modifier/", {
+            "immeuble": self.immeuble.pk, "libelle": "Facture EDF novembre", "montant": "87.30",
+            "date": "2026-11-27", "cle_repartition": self.cle.pk})
+        self.assertEqual(len(list((self.dossier / "2026").rglob("*.pdf"))), 1)
+
+    def test_charge_et_saisie_rapide(self):
+        self.client.post(f"/app/immeubles/{self.immeuble.pk}/charges-fiscales/creer/", {
+            "immeuble": self.immeuble.pk, "type_charge": "TAXE_FONCIERE", "date_facture": "2025-09-01",
+            "montant": "1200", "libelle": "Taxe fonciere 2025",
+            "justificatif": SimpleUploadedFile("taxe.pdf", b"%PDF-1.4 taxe", content_type="application/pdf")})
+        self.assertEqual((self.dossier / "2025" / "Impôts et taxes" / "2025-09-01 Taxe fonciere 2025 - 1200,00 €.pdf")
+                         .read_bytes(), b"%PDF-1.4 taxe")
+
+        # Saisie rapide « les deux » : un seul fichier, nommé avec le total de la facture
+        reponse = self.client.post("/app/depenses/ajouter/", {
+            "nature": "MIXTE", "type_charge": "TAXE_FONCIERE", "immeuble": self.immeuble.pk,
+            "cle_repartition": self.cle.pk, "montant": "1300", "montant_a_repartir": "150",
+            "libelle": "Taxe fonciere 2026", "date": "2026-10-15",
+            "justificatif": SimpleUploadedFile("taxe26.pdf", b"%PDF-1.4 taxe 2026", content_type="application/pdf")})
+        self.assertEqual(reponse.status_code, 302)
+        fichiers = [p.name for p in (self.dossier / "2026").rglob("*.pdf")]
+        self.assertEqual(fichiers, ["2026-10-15 Taxe fonciere 2026 - 1300,00 €.pdf"])
+
+    def test_bien_sans_dossier_ou_archives_en_panne(self):
+        self.immeuble.dossier_archives = ""
+        self.immeuble.save()
+        self.assertEqual(self.nouvelle_depense("f.pdf", b"%PDF-1.4 un").status_code, 204)
+        self.assertFalse((self.dossier / "2026").exists())
+
+        # Dossier d'archives disparu : la dépense est enregistrée, un avertissement est affiché
+        self.immeuble.dossier_archives = "Residence A/Disparu"
+        self.immeuble.save()
+        self.assertEqual(self.nouvelle_depense("g.pdf", b"%PDF-1.4 deux").status_code, 204)
+        self.assertEqual(Depense.objects.count(), 2)
+        self.assertContains(self.client.get("/app/"), "pas copié dans les archives du bien")
+
+    def test_commande_pour_les_anciens_justificatifs(self):
+        from django.core.files.base import ContentFile
+        depense = Depense(immeuble=self.immeuble, cle_repartition=self.cle, date=date(2026, 3, 2),
+                          libelle="Plombier fuite", montant=Decimal("140"))
+        depense.justificatif.save("plombier.pdf", ContentFile(b"%PDF-1.4 plombier"), save=False)
+        depense.save()
+        # Charge qui partage le fichier de la dépense : comptée une seule fois
+        ChargeFiscale.objects.create(immeuble=self.immeuble, type_charge="TRAVAUX", annee=2026,
+                                     montant=Decimal("40"), justificatif=depense.justificatif.name)
+        # Déjà dans les archives (classée par Claude) : rien à faire
+        deja = Depense(immeuble=self.immeuble, date=date(2026, 1, 5), libelle="EDF", montant=Decimal("10"))
+        deja.justificatif.save("edf.pdf", ContentFile(b"%PDF-1.4 existant"), save=False)
+        deja.save()
+
+        def lancer(*options):
+            sortie = io.StringIO()
+            call_command("archiver_justificatifs", *options, stdout=sortie)
+            return sortie.getvalue()
+
+        texte = lancer()
+        self.assertIn("APERÇU SEULEMENT", texte)
+        self.assertIn("À copier dans les archives : 1", texte)
+        self.assertIn("Residence A/Factures/2026/Travaux et entretien/2026-03-02 Plombier fuite - 140,00 €.pdf", texte)
+        self.assertIn("Déjà dans les archives (rien à faire) : 1", texte)
+        self.assertFalse((self.dossier / "2026").exists())
+
+        self.assertIn("✅ 1 justificatif(s) copié(s)", lancer("--apply"))
+        self.assertEqual((self.dossier / "2026" / "Travaux et entretien" / "2026-03-02 Plombier fuite - 140,00 €.pdf")
+                         .read_bytes(), b"%PDF-1.4 plombier")
+        self.assertIn("Rien à copier.", lancer("--apply"))
+        self.assertEqual((self.dossier / "edf.pdf").read_bytes(), b"%PDF-1.4 existant")

@@ -226,6 +226,8 @@ def depense_quick_add_view(request):
             except ValidationError as erreur:
                 form.add_error(None, erreur)
             else:
+                if form.cleaned_data.get('justificatif'):
+                    _archiver_justificatif(request, depense or charge, montant=form.cleaned_data['montant'])
                 faits = []
                 if depense:
                     faits.append(f"{depense.montant} € à répartir (clé {depense.cle_repartition.nom})")
@@ -536,8 +538,21 @@ def _formulaire_modal(request, form_class, titre, action_url, *, instance=None,
 
     if request.method == 'POST' and form.is_valid():
         objet = form.save()
+        if 'justificatif' in form.changed_data:
+            _archiver_justificatif(request, objet)
         return _modal_success(redirect_url=redirection(objet) if redirection else None)
     return _modal_form_response(request, form, titre, action_url)
+
+
+def _archiver_justificatif(request, objet, montant=None):
+    """Nouveau justificatif envoyé par un formulaire : copie dans les archives du
+    bien (core/justificatifs.py). Un échec est signalé sans bloquer l'enregistrement."""
+    from core import justificatifs
+
+    if getattr(objet, 'justificatif', None):
+        avertissement = justificatifs.archiver_sans_bloquer(objet, montant)
+        if avertissement:
+            messages.warning(request, avertissement)
 
 
 def _suppression_modal(request, objet, action_url, redirection=None, avertissement=None,
