@@ -77,6 +77,10 @@ charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
   exacte puis division), provisions = montants des quittances, eau en fractions
   exactes (`core/eau.py`). Le serveur et les tests GitHub tournent en
   Python 3.11.
+- Copropriété (`core/copropriete.py`) : un relevé du syndic (`ReleveCopropriete`)
+  tient à jour ses fiches (dépense locative, charge non récupérable, fonds de
+  travaux) ; elles ne se modifient que par le relevé. Biens d'un propriétaire
+  « non suivi par le comptable » : exclus du point trimestriel (`comptable.py`).
 - Sauvegardes (`core/sauvegardes.py`) : dossier `/sauvegardes` réservé à
   l'application, qui n'y supprime que ses propres fichiers
   `gestion_locative_*.tar.gz`.
