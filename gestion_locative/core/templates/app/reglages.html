@@ -164,6 +164,11 @@
             Chaque sauvegarde contient la base et les justificatifs, copiés de façon sûre même pendant l'utilisation.
             Elle est faite automatiquement chaque nuit ; l'application ne supprime que ses propres anciennes sauvegardes.
         </p>
+        <p class="text-sm text-gray-600 mb-3">
+            <strong>Sauvegarde allégée</strong> : un justificatif déjà rangé, à l'identique, dans le dossier d'archives
+            d'un bien n'y est pas recopié (ce dossier est sauvegardé par le NAS). La sauvegarde en garde la liste pour
+            le remettre en place après une restauration (GUIDE_INSTALLATION_NAS.md, « Restaurer une sauvegarde »).
+        </p>
         {% if reglages.sauvegarde_derniere_tentative %}
         <p class="text-sm text-gray-700 mb-4">
             Dernier essai : {{ reglages.sauvegarde_derniere_tentative|date:"d/m/Y à H:i" }} — {{ reglages.sauvegarde_dernier_message }}
@@ -173,6 +178,9 @@
         <form method="post" class="flex flex-wrap items-end gap-4 mb-4">{% csrf_token %}
             <label class="flex items-center gap-2 text-sm text-gray-700">
                 {{ form_sauvegarde.sauvegarde_active }} Sauvegarde automatique
+            </label>
+            <label class="flex items-center gap-2 text-sm text-gray-700">
+                {{ form_sauvegarde.sauvegarde_allegee }} Sauvegarde allégée
             </label>
             <div>
                 <label for="{{ form_sauvegarde.sauvegarde_heure.id_for_label }}" class="block text-xs text-gray-500 mb-1">Heure</label>

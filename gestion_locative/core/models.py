@@ -1207,6 +1207,12 @@ class Reglages(models.Model):
         default=30, validators=[MinValueValidator(1), MaxValueValidator(365)],
         verbose_name="Nombre de sauvegardes gardées",
     )
+    sauvegarde_allegee = models.BooleanField(
+        default=True, verbose_name="Sauvegarde allégée",
+        help_text="Ne recopie pas chaque nuit les justificatifs déjà présents, à l'identique, dans le "
+                  "dossier d'archives d'un bien (ce dossier est sauvegardé par le NAS). La sauvegarde en "
+                  "garde la liste, pour les remettre en place après une restauration.",
+    )
     sauvegarde_derniere_tentative = models.DateTimeField(null=True, blank=True)
     sauvegarde_derniere_reussite = models.DateTimeField(null=True, blank=True)
     sauvegarde_dernier_message = models.TextField(blank=True)

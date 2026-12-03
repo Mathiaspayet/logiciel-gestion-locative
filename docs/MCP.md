@@ -354,6 +354,15 @@ main est réutilisé).
   - rien de reconnu → Divers.
   Claude peut aussi forcer le dossier (paramètre `type_archive`), et vous pouvez
   lui dire « range toujours les factures de X dans Travaux » : c'est retenu.
+- **Justificatifs envoyés par les formulaires** de l'application (dépense,
+  charge non récupérable, relevé du syndic) : copiés aussi dans le dossier du
+  bien, nommés « date libellé - montant » (type d'après la clé de répartition,
+  le type de charge ou le libellé). Pas de copie si un fichier identique est déjà
+  dans le dossier du bien. Pour ceux enregistrés avant : commande
+  `archiver_justificatifs` (GUIDE_INSTALLATION_NAS.md, section 9).
+- **Sauvegarde allégée** : les justificatifs présents à l'identique dans le
+  dossier d'un bien ne sont plus recopiés dans la sauvegarde de chaque nuit
+  (`core/sauvegardes.py`, lecture seule des archives).
 
 ### Ranger les anciens fichiers (une seule fois)
 

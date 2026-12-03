@@ -13,8 +13,22 @@ Aucun autre fichier de ce dossier n'est jamais touché.
 Contenu d'une archive :
     db.sqlite3   copie cohérente de la base (vérifiée par PRAGMA integrity_check)
     media/       les fichiers envoyés dans l'application (justificatifs fiscaux)
+    justificatifs_dans_les_archives.json   (sauvegarde allégée seulement)
+
+Sauvegarde allégée (réglage « sauvegarde_allegee », activé par défaut) : un
+justificatif dont une copie IDENTIQUE (même empreinte SHA-256) se trouve dans
+le dossier d'archives d'un bien n'est pas recopié chaque nuit, puisque ce
+dossier est déjà sauvegardé par le NAS. Il est noté dans
+justificatifs_dans_les_archives.json (chemin dans media, chemin dans les
+archives, empreinte, taille) ; après une restauration, la commande
+« restaurer_justificatifs » le recopie depuis les archives (voir
+GUIDE_INSTALLATION_NAS.md, « Restaurer une sauvegarde »). Si les archives ne
+sont pas accessibles, rien n'est exclu : la sauvegarde est alors complète.
 """
 import datetime
+import hashlib
+import io
+import json
 import logging
 import os
 import re
@@ -31,6 +45,7 @@ journal = logging.getLogger(__name__)
 PREFIXE = 'gestion_locative_'
 MOTIF = re.compile(r'^gestion_locative_(\d{4}-\d{2}-\d{2}_\d{4})(?:-(\d+))?\.tar\.gz$')
 EXTENSION_PARTIELLE = '.partiel'
+MANIFESTE = 'justificatifs_dans_les_archives.json'
 RETARD_ALERTE = datetime.timedelta(days=2)
 
 
@@ -52,14 +67,68 @@ def chemin_base():
     return Path(settings.DATABASES['default']['NAME'])
 
 
-def ecrire_archive(destination, base=None):
+def justificatifs_dans_les_archives(media):
+    """Fichiers de media dont une copie identique est dans le dossier d'archives d'un bien.
+
+    Lecture seule. Si les archives ne sont pas accessibles, la liste est vide
+    (rien n'est alors exclu de la sauvegarde).
+
+    Returns:
+        (fichiers, dossiers) : fichiers = liste de dicts {media, archive,
+        sha256, taille} (media relatif au dossier media, archive relatif à la
+        racine des archives) ; dossiers = dossiers d'archives des biens
+        (relatifs), où chercher une copie déplacée lors d'une restauration.
+    """
+    from . import archives
+
+    media = Path(media)
+    if not media.is_dir():
+        return [], []
+    try:
+        dossiers = archives.dossiers_des_biens()
+        fichiers = [(chemin, chemin.stat().st_size) for chemin in sorted(media.rglob('*'))
+                    if chemin.is_file() and not chemin.is_symlink()]
+        copies = archives.copies_par_empreinte(dossiers, {taille for _, taille in fichiers})
+        tailles_trouvees = {copie.stat().st_size for copie in copies.values()}
+        trouves = []
+        for chemin, taille in fichiers:
+            if taille not in tailles_trouvees:
+                continue
+            empreinte = archives.empreinte_du_fichier(chemin)
+            if empreinte in copies:
+                trouves.append({
+                    'media': chemin.relative_to(media).as_posix(),
+                    'archive': archives.relatif_depuis(copies[empreinte]),
+                    'sha256': empreinte,
+                    'taille': taille,
+                })
+        return trouves, [archives.relatif_depuis(dossier) for dossier in dossiers]
+    except (OSError, archives.ErreurArchives) as erreur:
+        journal.warning("Archives illisibles : sauvegarde complète des justificatifs (%s)", erreur)
+        return [], []
+
+
+def _ajouter_texte(archive, nom, texte):
+    contenu = texte.encode('utf-8')
+    infos = tarfile.TarInfo(nom)
+    infos.size = len(contenu)
+    infos.mtime = int(timezone.now().timestamp())
+    infos.mode = 0o644
+    archive.addfile(infos, io.BytesIO(contenu))
+
+
+def ecrire_archive(destination, base=None, alleger=False):
     """Écrit l'archive (base + justificatifs) à l'emplacement donné.
 
     La copie de la base passe par l'API de sauvegarde de SQLite : elle reste
     correcte même si l'application écrit au même moment.
 
+    alleger=True : les justificatifs déjà présents, identiques, dans les
+    archives d'un bien ne sont pas recopiés ; ils sont listés dans MANIFESTE.
+
     Returns:
-        dict: nb_justificatifs, taille_ko
+        dict: nb_justificatifs (dans l'archive), nb_dans_les_archives (non
+        recopiés), taille_ko
     """
     destination = Path(destination)
     base = Path(base) if base else chemin_base()
@@ -83,18 +152,184 @@ def ecrire_archive(destination, base=None):
         if verification != 'ok':
             raise ErreurSauvegarde(f"La copie de la base est corrompue : {verification}")
 
+        dans_les_archives, dossiers = justificatifs_dans_les_archives(media) if alleger else ([], [])
+        exclus = {f"media/{fichier['media']}" for fichier in dans_les_archives}
         nb_justificatifs = 0
+
+        def filtre(infos):
+            nonlocal nb_justificatifs
+            if infos.name in exclus:
+                return None
+            if infos.isfile():
+                nb_justificatifs += 1
+            return infos
+
         with tarfile.open(destination, 'w:gz') as archive:
             archive.add(copie, arcname='db.sqlite3')
             if media.is_dir():
-                archive.add(media, arcname='media')
-                nb_justificatifs = sum(1 for f in media.rglob('*') if f.is_file())
+                archive.add(media, arcname='media', filter=filtre)
+            if dans_les_archives:
+                _ajouter_texte(archive, MANIFESTE, json.dumps({
+                    'version': 1,
+                    'cree_le': timezone.localtime().isoformat(timespec='seconds'),
+                    'explication': (
+                        "Justificatifs non recopiés dans cette sauvegarde : une copie identique est dans "
+                        "le dossier d'archives d'un bien. Après une restauration, la commande "
+                        "« python manage.py restaurer_justificatifs » les recopie depuis les archives."
+                    ),
+                    'dossiers_archives': dossiers,
+                    'fichiers': dans_les_archives,
+                }, ensure_ascii=False, indent=1))
 
-    return {'nb_justificatifs': nb_justificatifs, 'taille_ko': max(1, destination.stat().st_size // 1024)}
+    return {'nb_justificatifs': nb_justificatifs, 'nb_dans_les_archives': len(dans_les_archives),
+            'taille_ko': max(1, destination.stat().st_size // 1024)}
 
 
-def creer_sauvegarde(maintenant=None):
-    """Crée une sauvegarde datée dans le dossier des sauvegardes. Renvoie son chemin."""
+def lire_manifeste(source):
+    """Liste des justificatifs rangés dans les archives, lue depuis :
+    une sauvegarde .tar.gz (chemin, ou nom d'une sauvegarde du dossier des
+    sauvegardes), un fichier JSON, ou le texte JSON lui-même.
+
+    Renvoie None si la sauvegarde n'en contient pas (sauvegarde complète).
+    """
+    if isinstance(source, str) and source.lstrip().startswith('{'):
+        texte = source
+    else:
+        chemin = Path(source)
+        if not chemin.exists() and MOTIF.match(chemin.name):
+            chemin = dossier() / chemin.name
+        if not chemin.is_file():
+            raise ErreurSauvegarde(f"Fichier introuvable : {source}")
+        if chemin.name.endswith('.tar.gz'):
+            try:
+                with tarfile.open(chemin, 'r:gz') as archive:
+                    try:
+                        membre = archive.extractfile(MANIFESTE)
+                    except KeyError:
+                        return None
+                    texte = membre.read() if membre else None
+            except (tarfile.TarError, OSError) as erreur:
+                raise ErreurSauvegarde(f"Sauvegarde illisible : {erreur}")
+            if texte is None:
+                return None
+        else:
+            texte = chemin.read_bytes()
+    try:
+        manifeste = json.loads(texte)
+    except ValueError:
+        raise ErreurSauvegarde("La liste des justificatifs n'est pas un JSON valide.")
+    if not isinstance(manifeste, dict) or not isinstance(manifeste.get('fichiers'), list):
+        raise ErreurSauvegarde("La liste des justificatifs n'a pas le format attendu.")
+    return manifeste
+
+
+def _chemin_dans_media(media, relatif):
+    """Chemin absolu d'un fichier de media, ou None si le chemin sortirait de media."""
+    relatif = str(relatif or '')
+    parties = [p for p in relatif.replace('\\', '/').split('/') if p not in ('', '.')]
+    if not parties or relatif.startswith('/') or '..' in parties or '\x00' in relatif:
+        return None
+    cible = media.joinpath(*parties)
+    parent = cible.parent.resolve()
+    if parent != media and media not in parent.parents:
+        return None
+    return cible
+
+
+def _copie_valide(chemin, empreinte, taille):
+    """Contenu du fichier s'il a exactement la taille et l'empreinte attendues, sinon None."""
+    try:
+        if chemin.is_symlink() or not chemin.is_file() or chemin.stat().st_size != taille:
+            return None
+        contenu = chemin.read_bytes()
+    except OSError:
+        return None
+    return contenu if hashlib.sha256(contenu).hexdigest() == empreinte else None
+
+
+def remettre_justificatifs(manifeste):
+    """Recopie depuis les archives les justificatifs du manifeste absents de media.
+
+    Pour chaque fichier : d'abord à l'emplacement noté dans la sauvegarde, puis,
+    s'il a été déplacé ou renommé, par son empreinte dans les dossiers
+    d'archives des biens, et en dernier recours dans toutes les archives.
+    Le contenu est vérifié (empreinte SHA-256) avant d'être écrit. Un fichier
+    déjà présent dans media n'est jamais remplacé.
+
+    Returns:
+        dict de listes (chemins dans media) : recopies, deja_la, differents,
+        introuvables, refuses (chemin invalide).
+    """
+    from . import archives
+
+    media = Path(settings.MEDIA_ROOT).resolve()
+    resultat = {'recopies': [], 'deja_la': [], 'differents': [], 'introuvables': [], 'refuses': []}
+    manquants = []
+    for entree in manifeste.get('fichiers', []):
+        if not isinstance(entree, dict):
+            continue
+        relatif, empreinte, taille = entree.get('media'), str(entree.get('sha256', '')), entree.get('taille')
+        cible = _chemin_dans_media(media, relatif)
+        if cible is None or not isinstance(taille, int) or len(empreinte) != 64:
+            resultat['refuses'].append(str(relatif))
+            continue
+        if os.path.lexists(cible):
+            cle = 'deja_la' if _copie_valide(cible, empreinte, taille) is not None else 'differents'
+            resultat[cle].append(relatif)
+            continue
+        contenu = None
+        if archives.disponibles():
+            try:
+                contenu = _copie_valide(archives.chemin_reel(entree.get('archive') or ''), empreinte, taille)
+            except archives.ErreurArchives:
+                contenu = None
+        manquants.append([entree, cible, contenu])
+
+    a_chercher = [manquant for manquant in manquants if manquant[2] is None]
+    if a_chercher and archives.disponibles():
+        dossiers = []
+        for relatif in manifeste.get('dossiers_archives') or []:
+            try:
+                dossiers.append(archives.chemin_reel(relatif))
+            except archives.ErreurArchives:
+                pass
+        try:
+            dossiers += [d for d in archives.dossiers_des_biens() if d not in dossiers]
+        except Exception:  # noqa: BLE001 - base pas encore prête : on cherche sans elle
+            journal.warning("Dossiers d'archives des biens illisibles dans la base")
+        tailles = {entree['taille'] for entree, _, _ in a_chercher}
+        # D'abord les dossiers des biens, puis (dernier recours) toutes les archives.
+        for lieux in ([d for d in dossiers if d.is_dir()], [archives.racine().resolve()]):
+            copies = archives.copies_par_empreinte(lieux, tailles)
+            for manquant in a_chercher:
+                entree = manquant[0]
+                if manquant[2] is None and entree['sha256'] in copies:
+                    manquant[2] = _copie_valide(copies[entree['sha256']], entree['sha256'], entree['taille'])
+            if all(manquant[2] is not None for manquant in a_chercher):
+                break
+
+    for entree, cible, contenu in manquants:
+        if contenu is None:
+            resultat['introuvables'].append(entree['media'])
+            continue
+        cible.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            descripteur = os.open(cible, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            resultat['differents'].append(entree['media'])
+            continue
+        with os.fdopen(descripteur, 'wb') as fichier:
+            fichier.write(contenu)
+        resultat['recopies'].append(entree['media'])
+    return resultat
+
+
+def creer_sauvegarde(maintenant=None, alleger=False):
+    """Crée une sauvegarde datée dans le dossier des sauvegardes.
+
+    Returns:
+        (chemin, resultat) : resultat comme ecrire_archive().
+    """
     if not disponible():
         raise ErreurSauvegarde(
             "Le dossier des sauvegardes n'est pas accessible : il doit être ajouté dans le "
@@ -112,13 +347,13 @@ def creer_sauvegarde(maintenant=None):
     # complet : une sauvegarde interrompue ne passe jamais pour valide.
     partiel = final.with_name(final.name + EXTENSION_PARTIELLE)
     try:
-        ecrire_archive(partiel)
+        resultat = ecrire_archive(partiel, alleger=alleger)
         os.replace(partiel, final)
     finally:
         if partiel.exists():
             partiel.unlink()
     _meme_proprietaire_que_le_dossier(final)
-    return final
+    return final, resultat
 
 
 def _meme_proprietaire_que_le_dossier(fichier):
@@ -185,10 +420,13 @@ def executer(reglages=None):
     reglages = reglages or Reglages.charger()
     maintenant = timezone.now()
     try:
-        chemin = creer_sauvegarde(maintenant)
+        chemin, resultat = creer_sauvegarde(maintenant, alleger=reglages.sauvegarde_allegee)
         supprimes = nettoyer(reglages.sauvegarde_nombre_a_garder)
         reussite = True
-        message = f"Sauvegarde {chemin.name} créée ({max(1, chemin.stat().st_size // 1024)} Ko)."
+        message = f"Sauvegarde {chemin.name} créée ({resultat['taille_ko']} Ko)."
+        if resultat['nb_dans_les_archives']:
+            message += (f" {resultat['nb_dans_les_archives']} justificatif(s) déjà dans les archives "
+                        "des biens, non recopié(s).")
         if supprimes:
             message += f" {supprimes} ancienne(s) sauvegarde(s) supprimée(s)."
         journal.info(message)

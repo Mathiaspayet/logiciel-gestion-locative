@@ -20,8 +20,11 @@ Règles :
   dossier du bien, par deplacer_sans_ecraser() : sans rien supprimer.
 - Aucun chemin ne peut sortir de la racine (« .. », lien symbolique, chemin
   absolu) : tout est vérifié après résolution du chemin réel.
+- La sauvegarde allégée (core/sauvegardes.py) y cherche, en lecture seule, les
+  copies identiques des justificatifs (copies_par_empreinte).
 """
 import datetime
+import hashlib
 import os
 import re
 import stat
@@ -365,6 +368,88 @@ def deplacer_sans_ecraser(source, destination):
         os.rename(source, destination)
         return
     os.unlink(source)
+
+
+# --------------------------------------------------------------------------- copies identiques (lecture seule)
+
+def empreinte_du_fichier(chemin):
+    """Empreinte SHA-256 du contenu : deux fichiers de même empreinte sont identiques."""
+    calcul = hashlib.sha256()
+    with open(chemin, 'rb') as fichier:
+        for bloc in iter(lambda: fichier.read(1024 * 1024), b''):
+            calcul.update(bloc)
+    return calcul.hexdigest()
+
+
+def dossiers_des_biens():
+    """Dossiers d'archives (chemins absolus vérifiés) des biens qui en ont un.
+
+    Lecture seule. Un dossier introuvable ou refusé est simplement ignoré.
+    """
+    from .models import Immeuble
+
+    if not disponibles():
+        return []
+    dossiers = []
+    for relatif in Immeuble.objects.exclude(dossier_archives='').values_list('dossier_archives', flat=True):
+        try:
+            dossier = chemin_reel(relatif)
+        except ErreurArchives:
+            continue
+        if dossier != racine().resolve() and dossier.is_dir() and dossier not in dossiers:
+            dossiers.append(dossier)
+    return dossiers
+
+
+def fichiers_du_dossier(dossier):
+    """Tous les vrais fichiers sous un dossier, sous-dossiers compris : (chemin, taille).
+
+    Les liens symboliques ne sont pas suivis ; les fichiers cachés et les
+    dossiers techniques du NAS (@eaDir, #recycle...) sont ignorés.
+    """
+    for parent, sous_dossiers, fichiers in os.walk(dossier):
+        sous_dossiers[:] = [nom for nom in sous_dossiers if _visible(nom)]
+        for nom in fichiers:
+            if not _visible(nom):
+                continue
+            chemin = Path(parent) / nom
+            try:
+                infos = os.lstat(chemin)
+            except OSError:
+                continue
+            if stat.S_ISREG(infos.st_mode):
+                yield chemin, infos.st_size
+
+
+def copies_par_empreinte(dossiers, tailles):
+    """{empreinte: chemin} des fichiers de ces dossiers dont la taille est dans `tailles`.
+
+    Seuls les fichiers d'une taille recherchée sont lus : c'est rapide même si
+    les archives sont grandes.
+    """
+    tailles = set(tailles)
+    copies = {}
+    if not tailles:
+        return copies
+    for dossier in dossiers:
+        for chemin, taille in fichiers_du_dossier(dossier):
+            if taille in tailles:
+                try:
+                    copies.setdefault(empreinte_du_fichier(chemin), chemin)
+                except OSError:
+                    continue
+    return copies
+
+
+def copie_dans_le_bien(immeuble, contenu):
+    """Chemin relatif d'un fichier du dossier d'archives du bien qui a exactement
+    ce contenu, ou None (aucun, ou pas de dossier d'archives)."""
+    try:
+        dossier = dossier_du_bien(immeuble)
+    except ErreurArchives:
+        return None
+    trouve = copies_par_empreinte([dossier], {len(contenu)}).get(hashlib.sha256(contenu).hexdigest())
+    return relatif_depuis(trouve) if trouve else None
 
 
 def _meme_proprietaire_que(dossier, fichier):

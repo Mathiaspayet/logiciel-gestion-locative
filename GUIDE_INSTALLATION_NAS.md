@@ -405,6 +405,17 @@ Chaque sauvegarde est **une seule archive** `gestion_locative_AAAA-MM-JJ_HHMM.ta
 La base est copiée avec l'outil de sauvegarde de SQLite : la copie reste correcte
 même si quelqu'un utilise l'application au même moment.
 
+**Sauvegarde allégée** (réglage activé par défaut, page Réglages) : un
+justificatif déjà rangé, **à l'identique**, dans le dossier d'archives d'un bien
+n'est pas recopié chaque nuit, puisque ce dossier est lui-même sauvegardé par le
+NAS (Hyper Backup...). La sauvegarde en garde la liste
+(`justificatifs_dans_les_archives.json` : où il était, où est sa copie, son
+« empreinte » qui prouve que le contenu est identique) ; la restauration ci-dessous
+le remet en place. Les justificatifs envoyés par les formulaires de l'application
+(dépense, charge, relevé du syndic) sont eux aussi copiés dans les archives du
+bien ; pour ceux enregistrés avant, voir « Copier les anciens justificatifs dans
+les archives » plus bas.
+
 Tout se règle dans la page **Réglages** de l'application : heure, nombre de
 sauvegardes gardées (30 par défaut), bouton « Sauvegarder maintenant », liste des
 sauvegardes téléchargeables. En cas de problème (dossier inaccessible, échec,
@@ -432,6 +443,23 @@ et aucun autre fichier).
 4. Dans **Réglages**, la section Sauvegardes ne doit plus afficher d'erreur ; la
    première sauvegarde est faite dans la minute (ou cliquez sur « Sauvegarder
    maintenant »).
+
+### Copier les anciens justificatifs dans les archives (une fois)
+
+Les justificatifs enregistrés **avant** cette fonction (dépenses, charges, relevés
+du syndic) ne sont pas encore dans les archives des biens : ils restent donc dans
+chaque sauvegarde. Pour les y copier (rien n'est déplacé ni supprimé), créez une
+tâche du **Planificateur de tâches** (utilisateur `root`, « Ne pas répéter ») :
+
+```bash
+export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"
+docker exec gestion_locative python manage.py archiver_justificatifs > /volume1/docker/gestion-locative/journal-justificatifs.txt 2>&1
+```
+
+Lisez `docker/gestion-locative/journal-justificatifs.txt` : c'est un **aperçu**
+(« APERÇU SEULEMENT », avec la liste de ce qui serait copié et où). S'il vous
+convient, ajoutez ` --apply` juste après `archiver_justificatifs`, exécutez de
+nouveau la tâche, puis supprimez-la.
 
 ### Mettre à jour manuellement (si besoin)
 
@@ -557,6 +585,10 @@ T=/tmp/restauration-gestion
   docker cp "$T/db.sqlite3" gestion_locative:/app/data/db.sqlite3
   if [ -d "$T/media" ]; then docker cp "$T/media/." gestion_locative:/app/data/media/; fi
   docker start gestion_locative
+  if [ -f "$T/justificatifs_dans_les_archives.json" ]; then
+    sleep 15
+    docker exec -i gestion_locative python manage.py restaurer_justificatifs - < "$T/justificatifs_dans_les_archives.json"
+  fi
   rm -rf "$T"
   echo "Restauration terminee."
 } > "$J" 2>&1
@@ -564,6 +596,20 @@ T=/tmp/restauration-gestion
 
 Le script vérifie l'archive **avant** d'arrêter l'application : si elle est
 introuvable ou abîmée, rien n'est modifié.
+
+Pour une **sauvegarde allégée**, la fin du script remet en place les
+justificatifs qui n'y avaient pas été recopiés : chacun est relu dans les
+archives des biens (retrouvé par son contenu s'il a été déplacé ou renommé) et
+vérifié avant d'être copié. Le compte rendu indique combien ont été recopiés ;
+un justificatif « introuvable » est un fichier supprimé ou modifié dans les
+archives depuis la sauvegarde (le récupérer dans la sauvegarde du NAS, puis
+relancer seulement cette étape). Relancer cette étape sans le reste ne remplace
+jamais rien :
+
+```bash
+export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"
+docker exec gestion_locative python manage.py restaurer_justificatifs gestion_locative_AAAA-MM-JJ_HHMM.tar.gz > /volume1/docker/gestion-locative/journal-restauration.txt 2>&1
+```
 
 ---
 
