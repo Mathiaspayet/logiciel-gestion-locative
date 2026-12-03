@@ -799,7 +799,9 @@ def _valider(objet):
     "l'application, avec tout ce qu'il faut pour les classer : la mémoire des fournisseurs (comment leurs "
     "factures ont été classées jusqu'ici), les immeubles (dossier d'archives, clés de répartition) et les "
     "types de charges fiscales. Ensuite, pour chaque pièce : lire_piece pour la regarder, puis "
-    "classer_facture pour une facture, ou, pour un relevé bancaire, operations_attendues puis "
+    "classer_facture pour une facture ; pour un appel de fonds ou un décompte annuel de syndic de "
+    "copropriété (fournisseur de destination « copropriete », bien en_copropriete), "
+    "classer_releve_copropriete ; pour un relevé bancaire, operations_attendues puis "
     "classer_document. Fournisseur connu et facture semblable aux précédentes : classer comme d'habitude "
     "en l'annonçant. Sinon (nouveau fournisseur, bien ou montant incertain) : proposer le classement et "
     "attendre l'accord. statut=traitee ou ignoree pour retrouver ce qui a déjà été fait.",
@@ -812,6 +814,7 @@ def lister_pieces_a_traiter(utilisateur, statut='a_traiter'):
     choisies = PieceRecue.objects.filter(statut__in=STATUTS_PIECE[statut])
     ordre = 'recue_le' if statut == 'a_traiter' else '-traitee_le'
     pieces_liste = list(choisies.order_by(ordre)[:50])
+    en_copropriete = set(ReleveCopropriete.objects.values_list('immeuble_id', flat=True))
     return {
         "statut": statut,
         "nombre": choisies.count(),
@@ -822,6 +825,7 @@ def lister_pieces_a_traiter(utilisateur, statut='a_traiter'):
         ],
         "immeubles": [
             {"id": i.pk, "nom": i.nom, "ville": i.ville, "dossier_archives": i.dossier_archives or None,
+             "en_copropriete": i.pk in en_copropriete,
              "cles_repartition": [{"id": c.pk, "nom": c.nom} for c in i.cles_repartition.all()]}
             for i in Immeuble.objects.prefetch_related('cles_repartition').order_by('nom')
         ],
@@ -858,7 +862,8 @@ def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
 
 @outil(
     "classer_facture", "Enregistrer et archiver une facture reçue",
-    "Classe une pièce à traiter. destination : depense = charge à répartir entre les locataires "
+    "Classe une pièce à traiter (pas un appel ou un décompte de syndic de copropriété : "
+    "classer_releve_copropriete). destination : depense = charge à répartir entre les locataires "
     "(cle_repartition_id obligatoire, comptée dans les régularisations de charges ; date_debut et "
     "date_fin = période couverte par la facture) ; charge_fiscale = charge déductible non récupérable "
     "(type_charge_fiscale obligatoire) ; les_deux = les deux (montant_a_repartir et montant_deductible "

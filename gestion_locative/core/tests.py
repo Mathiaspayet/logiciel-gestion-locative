@@ -2966,6 +2966,10 @@ class CoproprieteMcpTests(FacturesFixture):
         self.assertEqual(ReleveCopropriete.objects.get(pk=appel["id"]).justificatif.name, piece.fichier.name)
         self.assertTrue((self.archives / resultat["archive"]["chemin"]).exists())
 
+        erreur, liste = self.outil(self.jeton, "lister_pieces_a_traiter", statut="toutes")
+        self.assertTrue(liste["immeubles"][0]["en_copropriete"])
+        self.assertEqual([f["destination"] for f in liste["fournisseurs_connus"] if f["nom"] == "Syndic A"],
+                         ["copropriete"])
         erreur, lecture = self.outil(self.jeton, "lire_copropriete", immeuble_id=self.immeuble.pk, annee=2026)
         self.assertFalse(erreur, lecture)
         self.assertEqual(lecture["declaration_2044"]["ligne_229_provisions_payees"], "248.02")  # 259,88 - 11,86
