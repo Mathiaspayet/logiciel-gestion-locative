@@ -76,10 +76,15 @@ PAR_TYPE_DE_CHARGE = {
     'ASSURANCE_PNO': 'assurances',
     'TRAVAUX': 'travaux',
     'TAXE_FONCIERE': 'impots',
-    'FRAIS_GESTION': 'honoraires',
     'FRAIS_COMPTABLE': 'honoraires',
     'FRAIS_COPROPRIETE': 'copropriete',
     'FONDS_TRAVAUX': 'copropriete',
+}
+# « Frais de gestion » couvre aussi bien les honoraires d'une agence que les
+# frais bancaires : on regarde d'abord le nom du fournisseur (Banque Populaire
+# -> Banque), et ce type ne sert qu'en dernier recours.
+PAR_TYPE_DE_CHARGE_SI_RIEN_D_AUTRE = {
+    'FRAIS_GESTION': 'honoraires',
 }
 
 
@@ -128,7 +133,8 @@ def type_pour_facture(type_archive=None, memoire=None, volume_m3=None, type_char
         return 'eau'
     if type_charge in PAR_TYPE_DE_CHARGE:
         return PAR_TYPE_DE_CHARGE[type_charge]
-    return type_par_mots_cles(fournisseur, libelle) or 'divers'
+    return (type_par_mots_cles(fournisseur, libelle) or PAR_TYPE_DE_CHARGE_SI_RIEN_D_AUTRE.get(type_charge)
+            or 'divers')
 
 
 def type_pour_document(type_archive=None, nom_fichier='', nom_origine='', resume='', est_csv=False):
@@ -160,6 +166,29 @@ _SUFFIXE_COPIE = [re.compile(r'^(.*)-(\d{1,3})$'), re.compile(r'^(.*) \((\d{1,3}
 
 def _annee_plausible(annee):
     return 1990 <= annee <= timezone.localdate().year + 1
+
+
+def est_un_releve(*textes):
+    """Le document est-il un relevé (de compte) ? « Relevé » dans un de ses noms."""
+    return any(mot in texte_simple(t) for t in textes for mot in (' releve ', ' releves '))
+
+
+def annee_d_un_releve(date_du_releve):
+    """Année couverte par un relevé : celui daté du 5 janvier (relevé de décembre)
+    va avec l'année précédente. Un relevé couvre les jours qui précèdent sa date :
+    on recule de 15 jours."""
+    return (date_du_releve - datetime.timedelta(days=15)).year
+
+
+def date_en_tete(nom):
+    """Date complète au début d'un nom (« 2026-01-05 ... »), ou None."""
+    trouve = _DATE_EN_TETE.match(nom)
+    if trouve and trouve.group(3):
+        try:
+            return datetime.date(int(trouve.group(1)), int(trouve.group(2)), int(trouve.group(3)))
+        except ValueError:
+            return None
+    return None
 
 
 def annee_en_tete(nom):
@@ -254,8 +283,12 @@ def _classer(chemin, relatif, base, immeubles):
         else:
             type_archive = type_pour_document(nom_fichier=nom, nom_origine=piece.nom_origine,
                                               resume=piece.resultat, est_csv=piece.est_texte)
-        annee = (piece.date_document.year if piece.date_document else None) or annee_en_tete(nom) \
-            or timezone.localtime(piece.recue_le).year
+        date_document = piece.date_document or date_en_tete(nom)
+        if type_archive == 'banque' and date_document and (piece.est_texte or est_un_releve(nom, piece.nom_origine)):
+            annee = annee_d_un_releve(date_document)
+        else:
+            annee = (date_document.year if date_document else None) or annee_en_tete(nom) \
+                or timezone.localtime(piece.recue_le).year
         return annee, type_archive, "fiche de l'application", type_archive == 'divers', liens
 
     if envois:

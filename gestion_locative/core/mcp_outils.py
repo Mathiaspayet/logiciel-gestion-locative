@@ -1306,7 +1306,8 @@ def operations_attendues(utilisateur, date_debut, date_fin):
     "Banque Populaire » ; par défaut date du jour + nom d'origine). date_document : date du document, ou "
     "dernier jour d'un relevé (le range dans le bon trimestre pour le point comptable, et sous la bonne année "
     "dans les archives). Rangée dans <dossier du bien>/<année>/<type>/ : type_archive conseillé (banque "
-    "pour un relevé bancaire, impots pour un avis de taxe...), sinon déduit du nom (relevé -> Banque).",
+    "pour un relevé bancaire, impots pour un avis de taxe...), sinon déduit du nom (relevé -> Banque). "
+    "Un relevé bancaire va avec l'année qu'il couvre (celui de décembre, daté de janvier, avec décembre).",
     {"piece_id": ENTIER, "resume": TEXTE, "immeuble_id": ENTIER, "nom_fichier": TEXTE, "date_document": DATE,
      "type_archive": TYPE_ARCHIVE},
     requis=("piece_id", "resume"),
@@ -1332,8 +1333,14 @@ def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichie
         dossier = _erreur_archives(rangement.type_pour_document, type_archive, base, piece.nom_origine, resume,
                                    piece.est_texte)
         # Année : date du document, sinon celle qui commence le nom (« 2026-11 Relevé... »), sinon l'année en cours.
-        annee = piece.date_document.year if piece.date_document else (
-            rangement.annee_en_tete(base) or timezone.localdate().year)
+        # Un relevé bancaire daté début janvier (relevé de décembre) va avec l'année qu'il couvre.
+        date_complete = piece.date_document or rangement.date_en_tete(base)
+        if dossier == 'banque' and date_complete and (piece.est_texte or rangement.est_un_releve(
+                base, piece.nom_origine, resume)):
+            annee = rangement.annee_d_un_releve(date_complete)
+        else:
+            annee = piece.date_document.year if piece.date_document else (
+                rangement.annee_en_tete(base) or timezone.localdate().year)
         piece.chemin_archive = _archiver(immeuble, base + extension, pieces.lire_contenu(piece), annee, dossier)
         piece.immeuble = immeuble
         resultat += f" — archivé dans « {piece.chemin_archive} »"

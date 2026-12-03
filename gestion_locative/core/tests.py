@@ -3711,6 +3711,16 @@ class RangementDesArchivesTests(FacturesFixture):
         self.assertEqual(facture(memoire=memoire, fournisseur="EDF"), 'travaux')  # la mémoire l'emporte
         self.assertEqual(facture('honoraires', memoire=memoire, fournisseur="EDF"), 'honoraires')  # choix explicite
         self.assertEqual(facture(memoire=Fournisseur(nom="S", destination='COPROPRIETE')), 'copropriete')
+        # « Frais de gestion » : frais bancaires d'une banque -> Banque ; sinon Honoraires
+        self.assertEqual(facture(type_charge='FRAIS_GESTION', fournisseur="Banque A", libelle="Frais bancaires"),
+                         'banque')
+        self.assertEqual(facture(type_charge='FRAIS_GESTION', fournisseur="Agence B", libelle="Gestion"),
+                         'honoraires')
+        # Relevé : l'année qu'il couvre (celui du 5 janvier est le relevé de décembre)
+        self.assertEqual(rangement.annee_d_un_releve(date(2026, 1, 5)), 2025)
+        self.assertEqual(rangement.annee_d_un_releve(date(2025, 12, 5)), 2025)
+        self.assertEqual(rangement.annee_d_un_releve(date(2026, 1, 31)), 2026)
+        self.assertEqual(rangement.annee_d_un_releve(date(2025, 4, 2)), 2025)
         with self.assertRaises(archives_nas.ErreurArchives):
             facture('vacances')
 
@@ -3744,6 +3754,14 @@ class RangementDesArchivesTests(FacturesFixture):
 
         erreur, message = self.memoriser(nom="X", type_archive="vacances")
         self.assertTrue(erreur)
+
+    def test_releve_de_decembre_date_de_janvier(self):
+        erreur, resultat = self.outil(self.jeton, "classer_document", piece_id=self.piece_photo().pk,
+                                      resume="Relevé de décembre vérifié", immeuble_id=self.immeuble.pk,
+                                      nom_fichier="2026-01-05 Relevé Banque A n°12", date_document="2026-01-05")
+        self.assertFalse(erreur, resultat)
+        self.assertEqual(resultat["archive"]["chemin"],
+                         "Residence A/Factures/2025/Banque/2026-01-05 Relevé Banque A n°12.jpg")
 
     def test_explorer_par_bien_annee_et_type(self):
         self.ecrire("a.pdf", b"a", 2026, 'eau')
@@ -3897,6 +3915,29 @@ class MigrationDesArchivesTests(FacturesFixture):
         texte = self.lancer()
         self.assertIn("non traité", texte)
         self.assertIn("n'est pas un dossier", texte)
+
+    def test_frais_bancaires_et_releve_de_decembre(self):
+        d = self.dossier
+        for nom in ("2026-01-30 Banque A - Frais bancaires 01_2026 - 43,10 €.pdf", "2026-01-05 Relevé Banque A n°12.pdf"):
+            (d / nom).write_bytes(nom.encode())
+        banque = Fournisseur.objects.create(nom="Banque A", immeuble=self.immeuble, destination='CHARGE_FISCALE',
+                                            type_charge_fiscale='FRAIS_GESTION')
+        charge = ChargeFiscale.objects.create(immeuble=self.immeuble, type_charge='FRAIS_GESTION', annee=2026,
+                                              montant=Decimal("43.10"), libelle="Frais bancaires 01_2026")
+        PieceRecue.objects.create(
+            fichier="justificatifs/2026/frais.pdf", nom_origine="frais.pdf", empreinte="1" * 64, statut="TRAITEE",
+            fournisseur=banque, charge_fiscale=charge, date_document=date(2026, 1, 30),
+            chemin_archive="Residence A/Factures/2026-01-30 Banque A - Frais bancaires 01_2026 - 43,10 €.pdf")
+        PieceRecue.objects.create(
+            fichier="justificatifs/2026/releve12.pdf", nom_origine="releve12.pdf", empreinte="2" * 64,
+            statut="TRAITEE", date_document=date(2026, 1, 5),
+            chemin_archive="Residence A/Factures/2026-01-05 Relevé Banque A n°12.pdf")
+        erreur, apercu = self.outil(self.jeton, "apercu_rangement_archives")
+        nouveaux = {x["ancien"]: x["nouveau"] for x in apercu["dossiers"][0]["deplacements"]}
+        self.assertEqual(nouveaux["2026-01-30 Banque A - Frais bancaires 01_2026 - 43,10 €.pdf"],
+                         "2026/Banque/2026-01-30 Banque A - Frais bancaires 01_2026 - 43,10 €.pdf")
+        self.assertEqual(nouveaux["2026-01-05 Relevé Banque A n°12.pdf"],
+                         "2025/Banque/2026-01-05 Relevé Banque A n°12.pdf")
 
     def test_base_impossible_a_mettre_a_jour_fichier_remis_en_place(self):
         with mock.patch("core.rangement._mettre_a_jour_la_base", side_effect=RuntimeError("base verrouillée")):

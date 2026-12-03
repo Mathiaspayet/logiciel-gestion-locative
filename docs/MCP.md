@@ -338,7 +338,9 @@ main est réutilisé).
 
 - **Année** : date du document (date de la facture, de l'appel du syndic, fin
   d'un relevé, début de la période d'une quittance, fin de la période d'une
-  régularisation, date d'application d'une révision).
+  régularisation, date d'application d'une révision). Un relevé bancaire va avec
+  l'année qu'il couvre : celui de décembre, daté début janvier, reste avec
+  décembre.
 - **Types** (noms exacts des dossiers) : Banque, Énergie, Eau, Impôts et taxes,
   Assurances, Copropriété, Travaux et entretien, Honoraires, Locataires, Divers.
 - **Comment le type est choisi** :
@@ -347,7 +349,8 @@ main est réutilisé).
   - facture → le dossier **retenu pour ce fournisseur** (mémoire des
     fournisseurs, page Factures), sinon d'après le type de charge (taxe foncière
     → Impôts et taxes, assurance PNO → Assurances…), une facture d'eau au m³,
-    puis le nom du fournisseur et le libellé (EDF → Énergie, Veolia → Eau…) ;
+    puis le nom du fournisseur et le libellé (EDF → Énergie, Veolia → Eau, frais
+    d'une banque → Banque…) ;
   - rien de reconnu → Divers.
   Claude peut aussi forcer le dossier (paramètre `type_archive`), et vous pouvez
   lui dire « range toujours les factures de X dans Travaux » : c'est retenu.
