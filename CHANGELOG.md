@@ -2,6 +2,10 @@
 
 ## [2026-12-03] - Archives rangées par année et par type
 
+- Après l'aperçu sur les vraies archives : les frais bancaires (charge
+  « Frais de gestion » d'une banque) vont dans Banque et non Honoraires ; un
+  relevé bancaire va avec l'année qu'il couvre (relevé de décembre daté de
+  janvier rangé avec décembre).
 - Chaque document archivé va dans `<dossier du bien>/<AAAA>/<Type>/` : Banque,
   Énergie, Eau, Impôts et taxes, Assurances, Copropriété, Travaux et entretien,
   Honoraires, Locataires, Divers. Année = date du document. Sous-dossiers créés
