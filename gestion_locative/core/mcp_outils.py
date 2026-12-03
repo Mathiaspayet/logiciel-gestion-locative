@@ -28,7 +28,7 @@ from . import archives, documents, pieces
 from .calculators import BailCalculator
 from .models import (
     Bail, ChargeFiscale, CleRepartition, Depense, EcheanceCredit, EnvoiEmail, Fournisseur, Immeuble,
-    PieceRecue, Regularisation, Reglages,
+    PieceRecue, Regularisation, Reglages, ReleveCopropriete,
 )
 from .patrimoine_calculators import (
     FiscaliteCalculator, PatrimoineCalculator, RatiosCalculator, RentabiliteCalculator,
@@ -1264,6 +1264,186 @@ def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichie
         "reste_a_traiter": PieceRecue.objects.filter(statut='A_TRAITER').count(),
     }
 
+
+
+# --------------------------------------------------------------------------- copropriété
+
+def _releve_resume(releve, estime=False):
+    return {
+        "id": releve.pk, "nature": releve.get_nature_display(), "description": releve.description,
+        "date": releve.date, "date_debut": releve.date_debut, "date_fin": releve.date_fin,
+        "montant": releve.montant, "part_locative": releve.part_locative, "part_locative_estimee": estime,
+        "fonds_travaux": releve.fonds_travaux, "non_recuperable": releve.non_locatif,
+        "locatif_reel_exercice": releve.locatif_reel_exercice,
+        "cle_repartition": releve.cle_repartition.nom if releve.cle_repartition else None,
+        "justificatif": bool(releve.justificatif),
+        "depense_id": releve.depense_id, "charge_fiscale_id": releve.charge_id,
+        "charge_fonds_travaux_id": releve.charge_fonds_id,
+    }
+
+
+@outil(
+    "lire_copropriete", "Copropriété : relevés du syndic et aide à la déclaration 2044",
+    "Pour un bien en copropriété et une année : les relevés du syndic (appels de provisions, appels de "
+    "travaux, solde d'exercice) avec leur découpage (part locative répartie sur le locataire, fonds de "
+    "travaux, part non récupérable), les totaux de l'exercice, et l'aide à la déclaration n° 2044 des "
+    "revenus de cette année (ligne 229 : provisions payées au syndic dans l'année, hors fonds de travaux ; "
+    "ligne 230 : régularisation des provisions déduites l'année précédente = charges récupérables réelles "
+    "+ excédent remboursé ; fonds de travaux à part). Aide au calcul : à vérifier avec la notice.",
+    {"immeuble_id": ENTIER, "annee": ENTIER}, requis=("immeuble_id",), lecture_seule=True,
+)
+def lire_copropriete(utilisateur, immeuble_id, annee=None):
+    from . import copropriete
+
+    immeuble = _immeuble(immeuble_id)
+    annee = annee or timezone.localdate().year
+    if not 1990 <= annee <= 2100:
+        raise ErreurOutil("annee : valeur invalide.")
+    resume = copropriete.resume(immeuble, annee)
+    aide = copropriete.aide_2044(immeuble, annee)
+    return {
+        "immeuble": {"id": immeuble.pk, "nom": immeuble.nom,
+                     "suivi_par_le_comptable": immeuble.proprietaire.suivi_comptable},
+        "annee": annee,
+        "releves": [_releve_resume(l['releve'], l['estime']) for l in resume['lignes']],
+        "exercice": resume['exercice'],
+        "declaration_2044": {
+            "ligne_229_provisions_payees": aide['ligne_229'],
+            "ligne_230_regularisation": aide['ligne_230'],
+            "detail_230": [{"solde": d['solde'].description, "charges_recuperables_reelles": d['locatif_reel'],
+                            "excedent_rembourse": d['excedent'], "montant": d['montant'],
+                            "part_locative_estimee": d['estime']} for d in aide['detail_230']],
+            "fonds_travaux_verse": aide['fonds_travaux'],
+            "a_verifier": "Aide au calcul d'après la notice 2044 : à vérifier avec la notice de l'année. "
+                          "Le fonds de travaux n'est en principe déductible que lorsqu'il est utilisé.",
+        },
+    }
+
+
+NATURES_COPRO = {'provision': 'PROVISION', 'travaux': 'TRAVAUX', 'solde': 'SOLDE'}
+
+
+@outil(
+    "classer_releve_copropriete", "Enregistrer un appel ou un solde du syndic de copropriété",
+    "Enregistre une ou plusieurs lignes du compte du syndic d'un bien en copropriété (souvent lues sur "
+    "une pièce reçue : appel de fonds trimestriel, décompte annuel). Chaque ligne est découpée "
+    "automatiquement : part_locative -> dépense à répartir sur le locataire (régularisation de ses "
+    "charges), fonds_travaux -> suivi à part (non déduit), le reste -> charge de copropriété non "
+    "récupérable. nature : provision (appel de provisions courantes), travaux (appel de travaux ou "
+    "exceptionnel), solde (régularisation annuelle : montant négatif s'il est en faveur du propriétaire ; "
+    "locatif_reel_exercice = total de la colonne locative / « charges locatives » du décompte annuel, sa "
+    "part locative est calculée). date_debut/date_fin : trimestre appelé, ou exercice entier pour un "
+    "solde. Montants tels qu'écrits par le syndic : montant = total de la ligne fonds de travaux compris. "
+    "Avec piece_id : la pièce sert de justificatif à toutes les lignes, est archivée (archiver) et "
+    "marquée traitée. Proposer le découpage et attendre l'accord pour un nouveau bien.",
+    {
+        "immeuble_id": ENTIER,
+        "lignes": {"type": "array", "items": {"type": "object", "properties": {
+            "nature": {"type": "string", "enum": list(NATURES_COPRO)},
+            "date": DATE, "date_debut": DATE, "date_fin": DATE,
+            "montant": NOMBRE, "part_locative": NOMBRE, "fonds_travaux": NOMBRE,
+            "locatif_reel_exercice": NOMBRE, "libelle": TEXTE,
+        }, "required": ["nature", "date", "date_debut", "date_fin", "montant"]}},
+        "piece_id": ENTIER,
+        "cle_repartition_id": ENTIER,
+        "syndic": {"type": "string", "description": "Nom court du syndic, retenu dans la mémoire des fournisseurs."},
+        "archiver": BOOLEEN,
+    },
+    requis=("immeuble_id", "lignes"),
+)
+def classer_releve_copropriete(utilisateur, immeuble_id, lignes, piece_id=None, cle_repartition_id=None,
+                               syndic=None, archiver=True):
+    immeuble = _immeuble(immeuble_id)
+    if not lignes:
+        raise ErreurOutil("lignes : au moins une ligne.")
+    piece = None
+    if piece_id is not None:
+        piece = _piece(piece_id)
+        if piece.statut != 'A_TRAITER':
+            raise ErreurOutil(f"Cette pièce est déjà « {piece.get_statut_display()} » : {piece.resultat}")
+    cle = _cle(cle_repartition_id, immeuble) if cle_repartition_id else None
+
+    def nombre(valeur, champ, defaut=None):
+        if valeur is None:
+            return defaut
+        try:
+            return Decimal(str(valeur)).quantize(Decimal('0.01'))
+        except ArithmeticError:
+            raise ErreurOutil(f"{champ} : nombre attendu.")
+
+    releves = []
+    for numero, ligne in enumerate(lignes, start=1):
+        if ligne.get('nature') not in NATURES_COPRO:
+            raise ErreurOutil(f"ligne {numero} : nature parmi {', '.join(NATURES_COPRO)}.")
+        releve = ReleveCopropriete(
+            immeuble=immeuble, nature=NATURES_COPRO[ligne['nature']], cle_repartition=cle,
+            date=_date_iso(ligne.get('date'), f"ligne {numero} date"),
+            date_debut=_date_iso(ligne.get('date_debut'), f"ligne {numero} date_debut"),
+            date_fin=_date_iso(ligne.get('date_fin'), f"ligne {numero} date_fin"),
+            montant=nombre(ligne.get('montant'), f"ligne {numero} montant"),
+            part_locative=nombre(ligne.get('part_locative'), f"ligne {numero} part_locative", Decimal('0')),
+            fonds_travaux=nombre(ligne.get('fonds_travaux'), f"ligne {numero} fonds_travaux", Decimal('0')),
+            locatif_reel_exercice=nombre(ligne.get('locatif_reel_exercice'),
+                                         f"ligne {numero} locatif_reel_exercice"),
+            libelle=(ligne.get('libelle') or '').strip()[:200])
+        if releve.nature == 'SOLDE':
+            releve.part_locative = Decimal('0')  # calculée à partir du total locatif réel
+        if piece is not None:
+            releve.justificatif.name = piece.fichier.name
+        try:
+            _valider(releve)
+        except ErreurOutil as e:
+            raise ErreurOutil(f"ligne {numero} : {e} Rien n'a été enregistré.")
+        locatif = releve.part_locative or releve.nature == 'SOLDE'
+        if locatif and cle is None and immeuble.locaux.count() != 1 and not immeuble.cles_repartition.filter(
+                nom="Charges de copropriété").exists():
+            noms = ", ".join(f"{c.pk} = {c.nom}" for c in immeuble.cles_repartition.all())
+            raise ErreurOutil("cle_repartition_id obligatoire : ce bien a plusieurs locaux. Clés : "
+                              f"{noms or 'aucune'}.")
+        releve.save()
+        releves.append(releve)
+
+    for releve in releves:
+        releve.refresh_from_db()
+    resultat = [f"relevé n° {r.pk} {r.description} ({_euros(r.montant)} dont locatif "
+                f"{_euros(r.part_locative)})" for r in releves]
+
+    chemin_archive = ''
+    if piece is not None:
+        if archiver:
+            premier = releves[0]
+            nom = (syndic or 'Syndic').strip()[:60]
+            chemin_archive = _erreur_archives(
+                archives.enregistrer_nouveau_fichier, immeuble,
+                pieces.nom_archive(piece, premier.date, nom,
+                                   f"Copropriété {premier.date_debut:%Y-%m-%d} au {premier.date_fin:%Y-%m-%d}",
+                                   sum((r.montant for r in releves), Decimal('0'))),
+                pieces.lire_contenu(piece))
+            resultat.append(f"archivé dans « {chemin_archive} »")
+        if syndic:
+            piece.fournisseur = _retenir_fournisseur(
+                syndic.strip()[:200], immeuble, '', 'COPROPRIETE', cle, '', releves[0].description[:200],
+                None, releves[0].date)
+        piece.statut = 'TRAITEE'
+        piece.traitee_le = timezone.now()
+        piece.immeuble = immeuble
+        piece.depense = releves[0].depense
+        piece.charge_fiscale = releves[0].charge
+        piece.chemin_archive = chemin_archive
+        piece.date_document = releves[0].date
+        piece.montant = sum((r.montant for r in releves), Decimal('0'))
+        piece.resultat = " ; ".join(resultat)
+        piece.save()
+    journal.info("Relevés de copropriété enregistrés par %s : %s", utilisateur, "; ".join(resultat))
+    return {
+        "releves": [_releve_resume(r) for r in releves],
+        "resultat": " ; ".join(resultat),
+        "archive": {
+            "chemin": chemin_archive,
+            "lien": _url(reverse('app_archives_fichier') + '?' + urlencode({'chemin': chemin_archive})),
+        } if chemin_archive else None,
+        "reste_a_traiter": PieceRecue.objects.filter(statut='A_TRAITER').count(),
+    }
 
 
 # --------------------------------------------------------------------------- e-mails

@@ -19,6 +19,10 @@ class Proprietaire(models.Model):
     ville = models.CharField(max_length=100)
     code_postal = models.CharField(max_length=20)
     type_proprietaire = models.CharField(max_length=20, choices=TYPE_CHOICES, default='PARTICULIER')
+    suivi_comptable = models.BooleanField(
+        default=True, verbose_name="Suivi par le comptable",
+        help_text="Les factures et loyers de ses biens entrent dans le point trimestriel envoyé au "
+                  "comptable. À décocher pour des biens déclarés soi-même (ex. revenus fonciers, 2044).")
 
     def __str__(self):
         return self.nom
@@ -839,6 +843,7 @@ class ChargeFiscale(models.Model):
         ('FRAIS_GESTION', 'Frais de gestion'),
         ('FRAIS_COMPTABLE', 'Frais comptables'),
         ('FRAIS_COPROPRIETE', 'Charges copropriété non récupérables'),
+        ('FONDS_TRAVAUX', 'Fonds de travaux de copropriété (loi Alur)'),
         ('AUTRES', 'Autres charges'),
     ]
 
@@ -868,6 +873,138 @@ class ChargeFiscale(models.Model):
         verbose_name = "Charge non récupérable"
         verbose_name_plural = "Charges non récupérables"
         ordering = ['-annee', 'type_charge']
+
+
+class ReleveCopropriete(models.Model):
+    """Une ligne du compte de copropriété d'un bien : appel de provisions, appel de travaux
+    ou solde de l'exercice (régularisation annuelle du syndic).
+
+    Chaque relevé est découpé (core/copropriete.py) en trois fiches tenues à jour :
+    - la part locative -> une dépense à répartir (régularisation du locataire) ;
+    - le fonds de travaux -> une charge « fonds de travaux » ;
+    - le reste -> une charge de copropriété non récupérable.
+    Pour un solde d'exercice, la part locative est la différence entre le total
+    locatif réel de l'exercice (décompte annuel du syndic) et les parts locatives
+    déjà comptées dans les appels de cet exercice.
+    """
+    NATURE_CHOICES = [
+        ('PROVISION', 'Appel de provisions (charges courantes)'),
+        ('TRAVAUX', 'Appel de travaux ou exceptionnel'),
+        ('SOLDE', "Solde de l'exercice (régularisation du syndic)"),
+    ]
+    immeuble = models.ForeignKey(Immeuble, on_delete=models.CASCADE, related_name='releves_copropriete')
+    nature = models.CharField(max_length=20, choices=NATURE_CHOICES, default='PROVISION')
+    date = models.DateField(verbose_name="Date de l'appel ou du solde",
+                            help_text="Sert aussi d'année de paiement pour l'aide à la déclaration.")
+    date_debut = models.DateField(verbose_name="Début de la période",
+                                  help_text="Trimestre de l'appel ; exercice entier pour un solde.")
+    date_fin = models.DateField(verbose_name="Fin de la période")
+    montant = models.DecimalField(
+        max_digits=10, decimal_places=2, verbose_name="Montant total (€)",
+        help_text="Total appelé, fonds de travaux compris. Solde en votre faveur : montant négatif.")
+    part_locative = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name="Dont part locative (€)",
+        help_text="Colonne « Locatif » / « Charges locatives » du syndic : ce qui est récupérable sur le "
+                  "locataire. Pour un solde d'exercice, elle est calculée.")
+    fonds_travaux = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, verbose_name="Dont fonds de travaux (€)",
+        help_text="Ligne « Fonds travaux Alur » de l'appel, comprise dans le montant total.")
+    locatif_reel_exercice = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Solde : total locatif réel de l'exercice (€)",
+        help_text="Solde d'exercice seulement : total de la colonne locative du décompte annuel du "
+                  "syndic. Vide = estimation, dans la même proportion que les appels de l'exercice.")
+    cle_repartition = models.ForeignKey(
+        CleRepartition, on_delete=models.SET_NULL, null=True, blank=True, related_name='releves_copropriete',
+        verbose_name="Clé de répartition de la part locative",
+        help_text="Vide : pour un bien d'un seul local, une clé « Charges de copropriété » est créée.")
+    libelle = models.CharField(max_length=200, blank=True, verbose_name="Libellé")
+    justificatif = models.FileField(upload_to='justificatifs/%Y/', null=True, blank=True,
+                                    verbose_name="Justificatif")
+    # Fiches tenues à jour par core/copropriete.py (ne pas les modifier à la main)
+    depense = models.OneToOneField(Depense, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name='releve_copropriete', editable=False)
+    charge = models.OneToOneField(ChargeFiscale, on_delete=models.SET_NULL, null=True, blank=True,
+                                  related_name='releve_copropriete', editable=False)
+    charge_fonds = models.OneToOneField(ChargeFiscale, on_delete=models.SET_NULL, null=True, blank=True,
+                                        related_name='releve_copropriete_fonds', editable=False)
+    cree_le = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Relevé de copropriété"
+        verbose_name_plural = "Relevés de copropriété"
+        ordering = ['-date', '-pk']
+
+    def __str__(self):
+        return f"{self.description} ({self.montant}€)"
+
+    @property
+    def description(self):
+        """« Appel de provisions du 01/10/2026 au 31/12/2026 », « Solde de l'exercice 2025 »..."""
+        if self.libelle:
+            return self.libelle
+        periode = f"du {self.date_debut:%d/%m/%Y} au {self.date_fin:%d/%m/%Y}"
+        if self.nature == 'SOLDE':
+            return f"Solde de l'exercice {periode}"
+        return f"{'Appel de travaux' if self.nature == 'TRAVAUX' else 'Appel de provisions'} {periode}"
+
+    @property
+    def non_locatif(self):
+        """Ce qui reste à la charge du propriétaire, hors fonds de travaux."""
+        return self.montant - self.fonds_travaux - self.part_locative
+
+    LIENS_GERES = ('depense', 'charge', 'charge_fonds')
+
+    def save(self, *args, **kwargs):
+        # Les liens vers les fiches appartiennent à core/copropriete.py : un objet resté en mémoire
+        # (liens pas encore connus) ne doit jamais les effacer, sinon une fiche serait recréée en double.
+        if self.pk:
+            actuels = ReleveCopropriete.objects.filter(pk=self.pk).values(
+                *(f'{nom}_id' for nom in self.LIENS_GERES)).first()
+            for nom, valeur in (actuels or {}).items():
+                setattr(self, nom, valeur)
+        super().save(*args, **kwargs)
+
+    def relire_les_fiches(self):
+        """Remet à jour cet objet après la synchronisation (liens et part locative calculée)."""
+        actuels = ReleveCopropriete.objects.filter(pk=self.pk).values(
+            'part_locative', *(f'{nom}_id' for nom in self.LIENS_GERES)).first()
+        for nom, valeur in (actuels or {}).items():
+            setattr(self, nom, valeur)
+        for nom in self.LIENS_GERES:
+            self._state.fields_cache.pop(nom, None)
+
+    def clean(self):
+        erreurs = {}
+        if self.date_debut and self.date_fin and self.date_fin < self.date_debut:
+            erreurs['date_fin'] = "La fin de période doit suivre son début."
+        montant, fonds = self.montant, self.fonds_travaux or Decimal('0')
+        if self.nature == 'SOLDE':
+            if fonds:
+                erreurs['fonds_travaux'] = "Un solde d'exercice ne contient pas de fonds de travaux."
+            if self.locatif_reel_exercice is not None and self.locatif_reel_exercice < 0:
+                erreurs['locatif_reel_exercice'] = "Le total locatif réel ne peut pas être négatif."
+            if self.immeuble_id and self.date_debut and self.date_fin:
+                autres = ReleveCopropriete.objects.filter(
+                    immeuble_id=self.immeuble_id, nature='SOLDE',
+                    date_debut__lte=self.date_fin, date_fin__gte=self.date_debut).exclude(pk=self.pk)
+                if autres.exists():
+                    erreurs['date_debut'] = "Un solde est déjà enregistré pour cet exercice."
+        elif montant is not None:
+            if self.locatif_reel_exercice is not None:
+                erreurs['locatif_reel_exercice'] = "Ce champ ne sert que pour un solde d'exercice."
+            if montant < 0:
+                erreurs['montant'] = "Un appel ne peut pas être négatif (un remboursement est un solde d'exercice)."
+            elif not 0 <= fonds <= montant:
+                erreurs['fonds_travaux'] = "Le fonds de travaux doit être compris entre 0 et le montant total."
+            elif not 0 <= (self.part_locative or 0) <= montant - fonds:
+                erreurs['part_locative'] = ("La part locative doit être comprise entre 0 et le montant "
+                                            "hors fonds de travaux.")
+        if (self.cle_repartition_id and self.immeuble_id
+                and self.cle_repartition.immeuble_id != self.immeuble_id):
+            erreurs['cle_repartition'] = "Cette clé de répartition appartient à un autre immeuble."
+        if erreurs:
+            raise ValidationError(erreurs)
 
 
 class Amortissement(models.Model):
@@ -1131,6 +1268,7 @@ class Fournisseur(models.Model):
         ('DEPENSE', 'Charge à répartir entre les locataires'),
         ('CHARGE_FISCALE', 'Charge déductible (non récupérable)'),
         ('LES_DEUX', 'Les deux'),
+        ('COPROPRIETE', 'Relevé de copropriété'),
         ('ARCHIVE', 'Archivée seulement'),
     ]
 
@@ -1215,7 +1353,8 @@ def fichier_encore_utilise(nom, sauf=None):
     """
     if not nom:
         return False
-    for modele, champ in ((PieceRecue, 'fichier'), (Depense, 'justificatif'), (ChargeFiscale, 'justificatif')):
+    for modele, champ in ((PieceRecue, 'fichier'), (Depense, 'justificatif'), (ChargeFiscale, 'justificatif'),
+                          (ReleveCopropriete, 'justificatif')):
         requete = modele.objects.filter(**{champ: nom})
         if sauf is not None and isinstance(sauf, modele):
             requete = requete.exclude(pk=sauf.pk)

@@ -59,6 +59,8 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 | `lire_finances` | dépenses, charges fiscales et bilan fiscal d'une année |
 | `lire_charges` | charges d'une année : totaux par clé, non réparti, part de chaque local (comme l'onglet Charges) |
 | `lire_eau` | eau d'une année : prix réel du m³ (d'après les factures), part de chaque local, reste du compteur général, alertes |
+| `lire_copropriete` | bien en copropriété : relevés du syndic d'une année, part locative, fonds de travaux, aide à la déclaration 2044 (lignes 229 et 230) |
+| `classer_releve_copropriete` | enregistrer un appel de fonds ou le solde annuel du syndic (lu sur une pièce reçue), l'archiver |
 | `lister_alertes` | tarifs manquants, révisions possibles, locataires sans e-mail… |
 | `preparer_document` | quittance, avis d'échéance, régularisation, courrier de révision (PDF) |
 | `explorer_archives` | parcourir les dossiers des archives du NAS (lecture seule) |
@@ -92,7 +94,7 @@ propriétaires, immeubles, locaux, baux, tarifications, occupants, clés de
 répartition et quote-parts, dépenses, consommations, ajustements,
 régularisations, crédits (l'échéancier est recalculé quand les conditions
 changent) et leurs échéances, estimations, charges fiscales, amortissements,
-vacances. Ils passent par les **mêmes formulaires que l'application** : mêmes
+vacances, relevés de copropriété. Ils passent par les **mêmes formulaires que l'application** : mêmes
 champs, mêmes contrôles (dates, pas de chevauchement de loyers, clé du bon
 immeuble…). Le « parent » d'une fiche (l'immeuble d'un local, le bail d'une
 tarification…) ne change pas après sa création. Les justificatifs (fichiers)
@@ -129,6 +131,41 @@ factures dès qu'elles portent leurs m³ :
 4. La régularisation d'un bail compte les m³ du local (et le reste pour le
    local qui le paie) au prix réel de la période. Une clé sans facture avec m³
    garde l'ancien prix fixe.
+
+## Biens en copropriété
+
+Pour un appartement ou un local dans une copropriété, les dépenses passent par
+le **syndic** : on enregistre les lignes de son compte (onglet **Charges** du
+bien, section « Copropriété », ou par Claude avec `classer_releve_copropriete`
+à partir de l'appel de fonds reçu) :
+
+1. **Appel de provisions** (en général chaque trimestre) : montant total,
+   dont la **part locative** (colonne « Locatif » ou « Ch. locatives » du
+   syndic) et le **fonds de travaux** (loi Alur).
+2. **Solde de l'exercice** (une fois par an, à l'approbation des comptes) :
+   montant du solde (négatif s'il est en votre faveur) et **total locatif réel**
+   de l'exercice (décompte annuel du syndic).
+
+L'application découpe chaque ligne : la part locative devient une dépense à
+répartir (elle entre dans la régularisation des charges du locataire), le fonds
+de travaux est suivi à part (non déduit), le reste est une charge non
+récupérable. Le solde ajuste la part locative au **total réel** de l'exercice :
+après le solde, le locataire paie exactement le locatif réel. Sans ce total, la
+part du solde est estimée (signalé). Une régularisation faite avant le solde du
+syndic est signalée comme provisoire : la regénérer à sa réception.
+
+Un bien d'un seul local reçoit automatiquement une clé « Charges de
+copropriété » (100 % pour ce local).
+
+**Déclaration 2044** (revenus fonciers au réel) : la section affiche l'aide au
+calcul de l'année — ligne 229 (provisions payées au syndic dans l'année, hors
+fonds de travaux) et ligne 230 (régularisation des provisions déduites l'année
+précédente : charges récupérables réelles + excédent remboursé). À vérifier avec
+la notice de l'année.
+
+**Biens hors comptable** : un propriétaire dont la case « Suivi par le
+comptable » est décochée (fiche du propriétaire) n'apparaît pas dans le point
+trimestriel au comptable.
 
 ## Factures photographiées
 

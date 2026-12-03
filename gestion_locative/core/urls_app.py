@@ -102,6 +102,9 @@ urlpatterns = [
     path('proprietaires/<int:pk>/supprimer/', views_app.proprietaire_delete_view, name='app_proprietaire_delete'),
 
     # Charges fiscales (deductibles, avec justificatif)
+    path('immeubles/<int:immeuble_pk>/copropriete/creer/', views_app.releve_copro_create_view, name='app_releve_copro_create'),
+    path('copropriete/<int:pk>/modifier/', views_app.releve_copro_edit_view, name='app_releve_copro_edit'),
+    path('copropriete/<int:pk>/supprimer/', views_app.releve_copro_delete_view, name='app_releve_copro_delete'),
     path('immeubles/<int:immeuble_pk>/charges-fiscales/creer/', views_app.charge_fiscale_create_view, name='app_charge_fiscale_create'),
     path('charges-fiscales/<int:pk>/modifier/', views_app.charge_fiscale_edit_view, name='app_charge_fiscale_edit'),
     path('charges-fiscales/<int:pk>/supprimer/', views_app.charge_fiscale_delete_view, name='app_charge_fiscale_delete'),

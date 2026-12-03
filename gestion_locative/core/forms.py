@@ -6,7 +6,7 @@ from core.models import (
     Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
     Depense, CleRepartition, QuotePart, EstimationValeur,
     CreditImmobilier, Consommation, Regularisation, Ajustement,
-    ChargeFiscale, Amortissement, VacanceLocative, Reglages,
+    ChargeFiscale, Amortissement, VacanceLocative, Reglages, ReleveCopropriete,
 )
 
 # Classes CSS communes
@@ -460,10 +460,63 @@ class AjustementForm(forms.ModelForm):
 class ProprietaireForm(forms.ModelForm):
     class Meta:
         model = Proprietaire
-        fields = ['nom', 'type_proprietaire', 'adresse', 'code_postal', 'ville']
+        fields = ['nom', 'type_proprietaire', 'adresse', 'code_postal', 'ville', 'suivi_comptable']
         widgets = {
             'adresse': forms.Textarea(attrs={'rows': 2}),
         }
+
+
+# ─── Relevé de copropriété ───────────────────────────────────────────────────
+
+@_apply_css
+class ReleveCoproprieteForm(forms.ModelForm):
+    """Une ligne du compte du syndic : appel de provisions, appel de travaux ou solde d'exercice."""
+
+    class Meta:
+        model = ReleveCopropriete
+        fields = ['immeuble', 'nature', 'date', 'date_debut', 'date_fin', 'montant', 'part_locative',
+                  'fonds_travaux', 'locatif_reel_exercice', 'cle_repartition', 'libelle', 'justificatif']
+        widgets = {
+            'date': forms.DateInput(attrs={'type': 'date'}),
+            'date_debut': forms.DateInput(attrs={'type': 'date'}),
+            'date_fin': forms.DateInput(attrs={'type': 'date'}),
+            'montant': forms.NumberInput(attrs={'step': '0.01'}),
+            'part_locative': forms.NumberInput(attrs={'step': '0.01'}),
+            'fonds_travaux': forms.NumberInput(attrs={'step': '0.01'}),
+            'locatif_reel_exercice': forms.NumberInput(attrs={'step': '0.01'}),
+            'justificatif': forms.ClearableFileInput(attrs={'accept': ','.join(EXTENSIONS_JUSTIFICATIF)}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        self.immeuble_fixe = kwargs.pop('immeuble', None)
+        super().__init__(*args, **kwargs)
+        for nom in ('part_locative', 'fonds_travaux', 'cle_repartition', 'libelle', 'justificatif'):
+            self.fields[nom].required = False
+        self.fields['cle_repartition'].empty_label = "-- Automatique --"
+        self.fields['justificatif'].help_text = "PDF, JPG ou PNG, 10 Mo maximum."
+        immeuble = self.immeuble_fixe or (self.instance.immeuble if self.instance.immeuble_id else None)
+        self.fields['cle_repartition'].queryset = (
+            CleRepartition.objects.filter(immeuble=immeuble) if immeuble else CleRepartition.objects.none())
+
+    def clean_justificatif(self):
+        return verifier_justificatif(self.cleaned_data.get('justificatif'))
+
+    def clean(self):
+        from core import copropriete
+
+        donnees = super().clean()
+        for nom in ('part_locative', 'fonds_travaux'):
+            if donnees.get(nom) is None:
+                donnees[nom] = 0
+        if donnees.get('nature') == 'SOLDE':
+            donnees['part_locative'] = 0  # calculée : total locatif réel - parts locatives des appels
+        immeuble = self.immeuble_fixe or donnees.get('immeuble')
+        locatif = donnees.get('part_locative') or donnees.get('nature') == 'SOLDE'
+        if (locatif and not donnees.get('cle_repartition') and immeuble
+                and copropriete.cle_par_defaut(immeuble, creer=False) is None and immeuble.locaux.count() != 1):
+            self.add_error('cle_repartition',
+                           "Ce bien a plusieurs locaux : choisir la clé qui répartit la part locative.")
+        return donnees
 
 
 # ─── ChargeFiscale ───────────────────────────────────────────────────────────

@@ -1,0 +1,109 @@
+{% load app_filters %}
+<!-- Copropriété : relevés du syndic (appels de provisions, appels de travaux, solde d'exercice) -->
+{% if not copro.existe %}
+<p class="text-xs text-gray-500">Bien en copropriété ?
+    <button hx-get="{% url 'app_releve_copro_create' immeuble_pk=immeuble.pk %}" hx-target="#modal-content" hx-swap="innerHTML"
+            class="text-violet-700 hover:text-violet-900 underline">Enregistrer un appel du syndic</button></p>
+{% else %}
+<div class="border border-violet-200 rounded-lg p-4">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+        <h3 class="text-sm font-semibold text-gray-900 uppercase tracking-wider">Copropriété {{ annee_choisie }}</h3>
+        <div class="flex flex-wrap gap-2">
+            <button hx-get="{% url 'app_releve_copro_create' immeuble_pk=immeuble.pk %}"
+                    hx-target="#modal-content" hx-swap="innerHTML"
+                    class="inline-flex items-center px-3 py-1.5 text-sm text-violet-700 bg-violet-50 rounded-lg hover:bg-violet-100 transition-colors">
+                <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
+                Appel du syndic
+            </button>
+            <button hx-get="{% url 'app_releve_copro_create' immeuble_pk=immeuble.pk %}?nature=SOLDE"
+                    hx-target="#modal-content" hx-swap="innerHTML"
+                    class="inline-flex items-center px-3 py-1.5 text-sm text-violet-700 bg-violet-50 rounded-lg hover:bg-violet-100 transition-colors">
+                <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
+                Solde d'exercice
+            </button>
+        </div>
+    </div>
+    <p class="text-xs text-gray-500 mb-3">Chaque ligne du compte du syndic est découpée automatiquement : la part
+        <strong>locative</strong> devient une dépense à répartir (régularisation du locataire), le <strong>fonds de travaux</strong>
+        est suivi à part, le reste est une charge non récupérable. Le solde d'exercice ajuste la part locative au total
+        locatif réel du décompte annuel.</p>
+
+    {% if copro.lignes %}
+    <div class="space-y-2">
+        {% for ligne in copro.lignes %}{% with r=ligne.releve %}
+        <div class="border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0">
+                <p class="text-sm font-medium text-gray-900">{{ r.description }}</p>
+                <p class="text-xs text-gray-500">{{ r.date|date:"d/m/Y" }} - période du {{ r.date_debut|date:"d/m/Y" }} au {{ r.date_fin|date:"d/m/Y" }}
+                    {% if r.justificatif %} - <a href="{{ r.justificatif.url }}" target="_blank" rel="noopener" class="text-blue-600 hover:text-blue-800">justificatif</a>{% endif %}</p>
+                <p class="text-xs text-gray-600">locatif {{ r.part_locative|euro }}{% if ligne.estime %} <span class="text-amber-600">(estimé)</span>{% endif %}
+                    {% if r.fonds_travaux %} - fonds de travaux {{ r.fonds_travaux|euro }}{% endif %}
+                    - non récupérable {{ r.non_locatif|euro }}</p>
+            </div>
+            <div class="flex items-center gap-3 shrink-0">
+                <span class="text-sm font-semibold {% if r.montant < 0 %}text-green-700{% else %}text-gray-900{% endif %}">{{ r.montant|euro }}</span>
+                <button hx-get="{% url 'app_releve_copro_edit' pk=r.pk %}" hx-target="#modal-content" hx-swap="innerHTML"
+                        class="text-sm text-blue-500 hover:text-blue-700">Modifier</button>
+                <button hx-get="{% url 'app_releve_copro_delete' pk=r.pk %}" hx-target="#modal-content" hx-swap="innerHTML"
+                        class="text-sm text-red-400 hover:text-red-600">Suppr.</button>
+            </div>
+        </div>
+        {% endwith %}{% endfor %}
+    </div>
+
+    <!-- Exercice de l'année -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-3">
+        <div class="bg-gray-50 rounded-lg p-3">
+            <p class="text-xs text-gray-500">Exercice {{ annee_choisie }}</p>
+            <p class="text-base font-bold text-gray-900">{{ copro.exercice.total|euro }}</p>
+            <p class="text-xs {% if copro.exercice.solde_recu %}text-gray-400{% else %}text-amber-600{% endif %}">{% if copro.exercice.solde_recu %}solde reçu{% else %}solde pas encore reçu{% endif %}</p>
+        </div>
+        <div class="bg-gray-50 rounded-lg p-3">
+            <p class="text-xs text-gray-500">Part locative</p>
+            <p class="text-base font-bold text-gray-900">{{ copro.exercice.locatif|euro }}</p>
+            <p class="text-xs text-gray-400">{% if copro.exercice.solde_estime %}<span class="text-amber-600">dont solde estimé</span>{% else %}à répartir{% endif %}</p>
+        </div>
+        <div class="bg-gray-50 rounded-lg p-3">
+            <p class="text-xs text-gray-500">Non récupérable</p>
+            <p class="text-base font-bold text-gray-900">{{ copro.exercice.non_locatif|euro }}</p>
+        </div>
+        <div class="bg-gray-50 rounded-lg p-3">
+            <p class="text-xs text-gray-500">Fonds de travaux</p>
+            <p class="text-base font-bold text-gray-900">{{ copro.exercice.fonds_travaux|euro }}</p>
+            <p class="text-xs text-gray-400">non déduit</p>
+        </div>
+    </div>
+    {% else %}
+    <p class="text-sm text-gray-500 py-2 text-center">Aucun relevé du syndic pour {{ annee_choisie }}.</p>
+    {% endif %}
+
+    {% if aide_2044 %}
+    <!-- Aide à la déclaration des revenus fonciers -->
+    <div class="mt-4 bg-violet-50 rounded-lg p-3">
+        <p class="text-sm font-semibold text-violet-900">Déclaration n° 2044 des revenus {{ aide_2044.annee }}</p>
+        <div class="mt-2 space-y-1 text-sm">
+            <div class="flex justify-between gap-3">
+                <span class="text-gray-700">Ligne 229 - provisions payées au syndic en {{ aide_2044.annee }}</span>
+                <span class="font-semibold text-gray-900 whitespace-nowrap">{{ aide_2044.ligne_229|euro }}</span>
+            </div>
+            <div class="flex justify-between gap-3">
+                <span class="text-gray-700">Ligne 230 - régularisation des provisions déduites l'année précédente</span>
+                <span class="font-semibold text-gray-900 whitespace-nowrap">{% if aide_2044.ligne_230 is not None %}{{ aide_2044.ligne_230|euro }}{% else %}aucun solde arrêté en {{ aide_2044.annee }}{% endif %}</span>
+            </div>
+            {% for d in aide_2044.detail_230 %}
+            <p class="text-xs text-gray-500 pl-3">{{ d.solde.description }} : charges récupérables {{ d.locatif_reel|euro }}{% if d.excedent %} + excédent remboursé {{ d.excedent|euro }}{% endif %}{% if d.estime %} <span class="text-amber-600">(part locative estimée)</span>{% endif %}</p>
+            {% endfor %}
+            {% if aide_2044.fonds_travaux %}
+            <div class="flex justify-between gap-3">
+                <span class="text-gray-700">Fonds de travaux versé en {{ aide_2044.annee }} (non compté ligne 229)</span>
+                <span class="text-gray-900 whitespace-nowrap">{{ aide_2044.fonds_travaux|euro }}</span>
+            </div>
+            {% endif %}
+        </div>
+        <p class="mt-2 text-xs text-violet-800">Aide au calcul, à vérifier avec la notice de l'année. Ligne 230 : seules les charges
+            non déductibles autres que les charges locatives (s'il y en a) sont à ajouter. Le fonds de travaux n'est en principe
+            déductible que lorsque le syndic l'utilise pour des travaux déductibles.</p>
+    </div>
+    {% endif %}
+</div>
+{% endif %}

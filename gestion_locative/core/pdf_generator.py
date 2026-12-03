@@ -399,6 +399,11 @@ class PDFGenerator:
         details_calculs.append("--- PARAMÈTRES GÉNÉRAUX ---")
         details_calculs.append(f"Période Régul : {date_debut} au {date_fin} ({nb_jours_periode} jours)")
         details_calculs.append(f"Présence Locataire : {nb_jours_presence} jours (Ratio global : {ratio_temps:.6f})")
+        # Copropriété : solde du syndic pas encore reçu, part locative estimée...
+        from core import copropriete
+        avertissements = copropriete.avertissements_regularisation(self.bail.local.immeuble, date_debut, date_fin)
+        for avertissement in avertissements:
+            details_calculs.append(f"ATTENTION : {avertissement}")
         details_calculs.append("")
         details_calculs.append("--- DÉTAIL DÉPENSES ---")
 
@@ -410,6 +415,10 @@ class PDFGenerator:
                 Q(date_debut__lte=date_fin, date_fin__gte=date_debut)
             )
         ).select_related('cle_repartition').distinct()
+        # Une facture qui porte sa période ne compte que si cette période touche la régularisation
+        # (ex. solde de copropriété reçu en mars pour l'exercice précédent) : pas de ligne à 0 €.
+        depenses = [d for d in depenses if not (d.date_debut and d.date_fin)
+                    or (d.date_debut <= date_fin and d.date_fin >= date_debut)]
 
         # Eau au compteur réel (core/eau.py) : ses factures sont réparties par les
         # compteurs plus bas, jamais par des quote-parts.
@@ -720,6 +729,7 @@ class PDFGenerator:
             'provisions_taxes': provisions_taxes.quantize(CENTIME, rounding=ROUND_HALF_UP),
             'tva': montant_tva,
             'solde': solde.quantize(CENTIME, rounding=ROUND_HALF_UP),
+            'avertissements': avertissements,
         }
         y -= 1.5*cm
         self.p.setFont("Helvetica-Bold", 14)

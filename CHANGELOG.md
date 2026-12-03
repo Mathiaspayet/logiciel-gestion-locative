@@ -1,5 +1,28 @@
 # Changelog - Gestion Locative
 
+## [2026-12-03] - Biens en copropriété
+
+- **Relevés du syndic** (onglet Charges du bien, section « Copropriété ») :
+  appels de provisions, appels de travaux et solde annuel de l'exercice. Chaque
+  ligne est découpée automatiquement en part locative (dépense répartie sur le
+  locataire), fonds de travaux (suivi à part, non déduit) et part non
+  récupérable (charge du propriétaire). Les fiches créées se modifient par leur
+  relevé.
+- **Solde d'exercice** : la part locative est ajustée au total locatif réel du
+  décompte annuel (estimée et signalée s'il manque). Une régularisation faite
+  avant le solde est signalée comme provisoire.
+- **Aide à la déclaration 2044** : lignes 229 et 230 calculées pour l'année,
+  fonds de travaux présenté à part.
+- **Propriétaire hors comptable** (case « Suivi par le comptable ») : ses biens
+  ne figurent plus dans le point trimestriel au comptable.
+- Régularisation : une facture dont la période ne touche pas la régularisation
+  n'y apparaît plus (ligne à 0 €).
+- Connecteur Claude : `lire_copropriete`, `classer_releve_copropriete`, fiches
+  `releve_copropriete`.
+- Tests : cas calculés à la main et contrôle indépendant (`tests_controle`),
+  qui a aussi fait corriger un risque de fiche créée en double quand un relevé
+  était ré-enregistré depuis un objet ancien.
+
 ## [2026-12-02] - Revue complète des calculs d'argent
 
 Relecture ligne à ligne de tous les calculs, puis contrôle indépendant

@@ -163,6 +163,10 @@
             <span class="text-sm font-semibold text-gray-900">Total charges manuelles</span>
             <span class="text-sm font-bold text-red-600">{{ bilan.charges.total_charges_deductibles|euro }}</span>
         </div>
+        {% if bilan.charges.fonds_travaux_non_deduit %}
+        <p class="mt-2 text-xs text-gray-500">Fonds de travaux de copropriété versé : {{ bilan.charges.fonds_travaux_non_deduit|euro }},
+            non compté (déductible seulement quand le syndic l'utilise pour des travaux déductibles).</p>
+        {% endif %}
     </div>
 </div>
 {% endif %}

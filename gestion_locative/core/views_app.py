@@ -1,6 +1,6 @@
 import hashlib
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
@@ -25,7 +25,7 @@ from core.models import (
     Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
     Regularisation, EstimationValeur, CreditImmobilier, EcheanceCredit,
     CleRepartition, QuotePart, Depense, Consommation, Ajustement,
-    ChargeFiscale, Amortissement, VacanceLocative, DocumentGenere,
+    ChargeFiscale, Amortissement, VacanceLocative, DocumentGenere, ReleveCopropriete,
 )
 from core.forms import (
     DepenseQuickForm, ImmeubleForm, LocalForm, BailForm,
@@ -34,6 +34,7 @@ from core.forms import (
     QuotePartForm, ConsommationForm, RegularisationForm, AjustementForm,
     ProprietaireForm, ChargeFiscaleForm, AmortissementForm, VacanceLocativeForm,
     MotDePasseForm,
+    ReleveCoproprieteForm,
 )
 from core import charges as charges_immeuble
 from core.calculators import BailCalculator
@@ -278,6 +279,15 @@ def immeuble_detail_view(request, pk):
     return render(request, 'app/immeubles/detail.html', context)
 
 
+def _fiches_de_copropriete(immeuble):
+    """Dépenses et charges créées par un relevé de copropriété : elles se modifient par le relevé."""
+    liens = list(immeuble.releves_copropriete.values_list('depense_id', 'charge_id', 'charge_fonds_id'))
+    return {
+        'ids_depenses_copro': {d for d, _c, _f in liens if d},
+        'ids_charges_copro': {pk for _d, c, f in liens for pk in (c, f) if pk},
+    }
+
+
 @login_required
 def immeuble_tab_view(request, pk, tab):
     """Rendu partiel d'un onglet immeuble (HTMX)."""
@@ -360,7 +370,10 @@ def immeuble_tab_view(request, pk, tab):
         ]
         context['charges_annuelles'] = RentabiliteCalculator.get_charges_annuelles(immeuble, annee)
         context['interets_annuels'] = RentabiliteCalculator.get_interets_annuels(immeuble, annee)
+        context.update(_fiches_de_copropriete(immeuble))
     elif tab == 'charges':
+        from core import copropriete
+
         annees = charges_immeuble.annees_disponibles(immeuble, aujourd_hui)
         demandee = request.GET.get('annee', '')
         annee_choisie = int(demandee) if demandee.isdigit() and 1900 <= int(demandee) <= 2200 else annee
@@ -377,7 +390,11 @@ def immeuble_tab_view(request, pk, tab):
             'cles': immeuble.cles_repartition.prefetch_related('quote_parts'),
             'adresse_onglet': '?' + urlencode({'tab': 'charges', 'annee': annee_choisie,
                                                **({'local': local_choisi.pk} if local_choisi else {})}),
+            'copro': copropriete.resume(immeuble, annee_choisie),
+            'aide_2044': (copropriete.aide_2044(immeuble, annee_choisie)
+                          if immeuble.regime_fiscal == 'REVENUS_FONCIERS' else None),
         })
+        context.update(_fiches_de_copropriete(immeuble))
     elif tab == 'consommations':
         from core import eau
 
@@ -862,6 +879,9 @@ def depense_create_view(request, immeuble_pk):
 def depense_edit_view(request, pk):
     """Modifier une depense (modal HTMX)."""
     depense = get_object_or_404(Depense, pk=pk)
+    releve = _releve_lie(depense)
+    if releve:  # fiche tenue à jour par son relevé de copropriété : on modifie le relevé
+        return releve_copro_edit_view(request, releve.pk)
     return _formulaire_modal(
         request, DepenseForm, 'Modifier depense', f'/app/depenses/{pk}/modifier/',
         instance=depense, parent=('immeuble', depense.immeuble),
@@ -873,8 +893,67 @@ def depense_edit_view(request, pk):
 def depense_delete_view(request, pk):
     """Supprimer une depense (modal HTMX)."""
     depense = get_object_or_404(Depense, pk=pk)
+    releve = _releve_lie(depense)
+    if releve:
+        return releve_copro_delete_view(request, releve.pk)
     return _suppression_modal(request, depense, f'/app/depenses/{pk}/supprimer/',
                               avant_suppression=_effacer_justificatif)
+
+
+# ─── Relevés de copropriété (appels du syndic, solde d'exercice) ─────────
+
+def _releve_lie(fiche):
+    """Relevé de copropriété qui a créé cette dépense ou cette charge (None sinon)."""
+    from django.db.models import Q
+    if isinstance(fiche, Depense):
+        filtre = Q(depense=fiche)
+    else:
+        filtre = Q(charge=fiche) | Q(charge_fonds=fiche)
+    return ReleveCopropriete.objects.filter(filtre).first()
+
+
+@login_required
+def releve_copro_create_view(request, immeuble_pk):
+    """Enregistrer une ligne du compte du syndic (modal HTMX)."""
+    from core import copropriete
+
+    immeuble = get_object_or_404(Immeuble, pk=immeuble_pk)
+    aujourd_hui = timezone.localdate()
+    if request.GET.get('nature') == 'SOLDE':
+        # Solde arrêté cette année : exercice de l'année précédente
+        nature, titre = 'SOLDE', f"Solde de l'exercice - {immeuble.nom}"
+        debut, fin = date(aujourd_hui.year - 1, 1, 1), date(aujourd_hui.year - 1, 12, 31)
+    else:
+        nature, titre = 'PROVISION', f'Appel du syndic - {immeuble.nom}'
+        mois = 3 * ((aujourd_hui.month - 1) // 3) + 1
+        debut = date(aujourd_hui.year, mois, 1)
+        fin = date(aujourd_hui.year + (mois == 10), (mois + 3 - 1) % 12 + 1, 1) - timedelta(days=1)
+    return _formulaire_modal(
+        request, ReleveCoproprieteForm, titre, f'/app/immeubles/{immeuble_pk}/copropriete/creer/',
+        parent=('immeuble', immeuble), form_kwargs={'immeuble': immeuble},
+        initial={'nature': nature, 'date': aujourd_hui, 'date_debut': debut, 'date_fin': fin,
+                 'cle_repartition': copropriete.cle_par_defaut(immeuble, creer=False)},
+    )
+
+
+@login_required
+def releve_copro_edit_view(request, pk):
+    """Modifier un relevé de copropriété (modal HTMX)."""
+    releve = get_object_or_404(ReleveCopropriete, pk=pk)
+    return _formulaire_modal(
+        request, ReleveCoproprieteForm, 'Modifier le relevé de copropriété', f'/app/copropriete/{pk}/modifier/',
+        instance=releve, parent=('immeuble', releve.immeuble), form_kwargs={'immeuble': releve.immeuble},
+    )
+
+
+@login_required
+def releve_copro_delete_view(request, pk):
+    """Supprimer un relevé de copropriété et ses fiches (modal HTMX)."""
+    releve = get_object_or_404(ReleveCopropriete, pk=pk)
+    return _suppression_modal(
+        request, releve, f'/app/copropriete/{pk}/supprimer/',
+        avertissement="La dépense locative et les charges créées à partir de ce relevé seront supprimées aussi.",
+    )
 
 
 # ─── CRUD CleRepartition ──────────────────────────────────────────────────
@@ -1290,6 +1369,9 @@ def charge_fiscale_create_view(request, immeuble_pk):
 def charge_fiscale_edit_view(request, pk):
     """Modifier une charge fiscale (modal HTMX)."""
     charge = get_object_or_404(ChargeFiscale.objects.select_related('immeuble'), pk=pk)
+    releve = _releve_lie(charge)
+    if releve:
+        return releve_copro_edit_view(request, releve.pk)
     return _formulaire_modal(
         request, ChargeFiscaleForm, 'Modifier la charge non récupérable',
         f'/app/charges-fiscales/{pk}/modifier/', instance=charge,
@@ -1301,6 +1383,9 @@ def charge_fiscale_edit_view(request, pk):
 def charge_fiscale_delete_view(request, pk):
     """Supprimer une charge fiscale et son justificatif (modal HTMX)."""
     charge = get_object_or_404(ChargeFiscale, pk=pk)
+    releve = _releve_lie(charge)
+    if releve:
+        return releve_copro_delete_view(request, releve.pk)
     return _suppression_modal(
         request, charge, f'/app/charges-fiscales/{pk}/supprimer/',
         avant_suppression=_effacer_justificatif,

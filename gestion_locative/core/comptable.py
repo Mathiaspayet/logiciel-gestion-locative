@@ -57,6 +57,10 @@ def ordinal(trimestre):
     return "1er" if trimestre == 1 else f"{trimestre}e"
 
 
+# Biens d'un propriétaire « non suivi par le comptable » (déclarés par lui-même) : hors du point
+HORS_COMPTABLE = Q(immeuble__proprietaire__suivi_comptable=False)
+
+
 def _euros(montant):
     entier, decimales = f"{Decimal(montant):,.2f}".split('.')
     return f"{entier.replace(',', ' ')},{decimales} €"
@@ -77,13 +81,13 @@ def _pieces(debut, fin):
 
     candidates = PieceRecue.objects.filter(statut='TRAITEE').filter(
         Q(date_document__range=(debut, fin)) | Q(date_document__isnull=True, traitee_le__date__range=(debut, fin))
-    ).select_related('immeuble', 'fournisseur', 'depense', 'charge_fiscale')
+    ).exclude(HORS_COMPTABLE).select_related('immeuble', 'fournisseur', 'depense', 'charge_fiscale')
     return sorted(candidates, key=_date_piece)
 
 
 def _charges_du_trimestre(charges, debut, fin):
     """Charges non récupérables saisies sans pièce, rangées par date de facture (à défaut : de saisie)."""
-    return charges.filter(pieces__isnull=True).filter(
+    return charges.filter(pieces__isnull=True).exclude(HORS_COMPTABLE).filter(
         Q(date_facture__range=(debut, fin)) | Q(date_facture__isnull=True, date_creation__date__range=(debut, fin)))
 
 
@@ -110,7 +114,8 @@ def contenu(annee, trimestre):
     sans_piece = [
         {"depense_id": d.pk, "date": d.date, "immeuble": d.immeuble.nom, "libelle": d.libelle, "montant": d.montant,
          "payee_compte_perso": d.payee_compte_perso, "justificatif": bool(d.justificatif)}
-        for d in Depense.objects.select_related('immeuble').filter(date__range=(debut, fin), pieces__isnull=True)
+        for d in Depense.objects.select_related('immeuble').filter(
+            date__range=(debut, fin), pieces__isnull=True).exclude(HORS_COMPTABLE)
     ] + [
         {"charge_fiscale_id": c.pk, "date": c.date_comptable, "immeuble": c.immeuble.nom,
          "libelle": c.libelle or c.get_type_charge_display(), "montant": c.montant,
@@ -120,7 +125,8 @@ def contenu(annee, trimestre):
 
     loyers_tva = []
     baux_tva = Bail.objects.filter(soumis_tva=True, date_debut__lte=fin).filter(
-        Q(date_fin__isnull=True) | Q(date_fin__gte=debut)).select_related('local__immeuble')
+        Q(date_fin__isnull=True) | Q(date_fin__gte=debut)).exclude(
+        local__immeuble__proprietaire__suivi_comptable=False).select_related('local__immeuble')
     for bail in baux_tva.prefetch_related('occupants', 'tarifications'):
         for periode in _periodes(bail, debut, fin):
             try:
@@ -139,14 +145,16 @@ def contenu(annee, trimestre):
          "locataire": _locataires(t.bail), "depuis": t.date_debut, "loyer_hc": t.loyer_hc, "charges": t.charges,
          "total": t.loyer_hc + t.charges + t.taxes, "motif": t.reason or None}
         for t in BailTarification.objects.select_related('bail__local__immeuble').prefetch_related(
-            'bail__occupants').filter(date_debut__range=(debut, fin)).order_by('date_debut')
+            'bail__occupants').filter(date_debut__range=(debut, fin)).exclude(
+            bail__local__immeuble__proprietaire__suivi_comptable=False).order_by('date_debut')
     ]
     regularisations = [
         {"bail_id": r.bail_id, "immeuble": r.bail.local.immeuble.nom, "porte": r.bail.local.numero_porte,
          "locataire": _locataires(r.bail), "periode": [r.date_debut, r.date_fin], "solde": r.solde,
          "tva": r.montant_tva, "payee": r.payee}
         for r in Regularisation.objects.select_related('bail__local__immeuble').prefetch_related(
-            'bail__occupants').filter(date_creation__date__range=(debut, fin))
+            'bail__occupants').filter(date_creation__date__range=(debut, fin)).exclude(
+            bail__local__immeuble__proprietaire__suivi_comptable=False)
     ]
     return {
         "trimestre": cle(annee, trimestre), "du": debut, "au": fin,
@@ -257,7 +265,7 @@ def fichiers(annee, trimestre):
         else:
             ajouter("Documents", f"{_date_piece(piece):%Y-%m-%d} {piece.nom_origine}", contenu_piece)
 
-    for objet in list(Depense.objects.filter(date__range=(debut, fin), pieces__isnull=True)) + list(
+    for objet in list(Depense.objects.filter(date__range=(debut, fin), pieces__isnull=True).exclude(HORS_COMPTABLE)) + list(
             _charges_du_trimestre(ChargeFiscale.objects.all(), debut, fin)):
         if objet.justificatif:
             try:
