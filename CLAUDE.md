@@ -46,7 +46,11 @@ charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
 - Toute modification de `models.py` demande une migration.
 - Archives du NAS : n'y accéder que par `core/archives.py` (lecture partout,
   écriture seulement dans `Immeuble.dossier_archives`, nouveaux fichiers
-  uniquement, jamais d'écrasement ni de suppression).
+  uniquement, jamais d'écrasement ni de suppression), rangés dans
+  `<dossier>/<AAAA>/<Type>/` (`TYPES_ARCHIVE` ; année = date du document ; type
+  déduit par `core/rangement.py` ou forcé par `type_archive`). Seule exception au
+  « jamais déplacer » : la commande `ranger_archives` (fichiers à plat du dossier
+  d'un bien, aperçu par défaut, `--apply` lancé par Mathias, rien supprimé).
 - Nouvel outil MCP : dans `core/mcp_outils.py`, avec ses tests (`McpOutilsTests`).
   Un nouveau type de fiche modifiable par Claude s'ajoute dans
   `core/mcp_donnees.py` (registre `TYPES`, relié au formulaire de l'interface).

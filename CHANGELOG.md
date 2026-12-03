@@ -1,5 +1,23 @@
 # Changelog - Gestion Locative
 
+## [2026-12-03] - Archives rangées par année et par type
+
+- Chaque document archivé va dans `<dossier du bien>/<AAAA>/<Type>/` : Banque,
+  Énergie, Eau, Impôts et taxes, Assurances, Copropriété, Travaux et entretien,
+  Honoraires, Locataires, Divers. Année = date du document. Sous-dossiers créés
+  au besoin (un dossier existant est réutilisé, majuscules et accents tolérés).
+- Le type est déduit automatiquement (relevé du syndic, documents des baux,
+  relevé bancaire, type de charge, nom du fournisseur) ; la **mémoire des
+  fournisseurs** retient le dossier de chacun (affiché page Factures) et Claude
+  peut le forcer (`type_archive`).
+- Un fichier identique à un fichier déjà archivé au même endroit n'est plus
+  recopié en « -2 ».
+- Nouvelle commande `ranger_archives` pour ranger une fois les anciens fichiers
+  posés à plat : aperçu par défaut, `--apply` pour déplacer (sans rien
+  supprimer ni écraser, liens de l'application mis à jour, doublons signalés
+  dans le nom, journal). Outil Claude `apercu_rangement_archives` (lecture
+  seule) ; `explorer_archives` parcourt par bien, année et type.
+
 ## [2026-12-03] - Biens en copropriété
 
 - **Relevés du syndic** (onglet Charges du bien, section « Copropriété ») :

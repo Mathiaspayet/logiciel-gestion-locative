@@ -63,7 +63,8 @@ de votre application. L'adresse exacte du connecteur est affichée dans
 | `classer_releve_copropriete` | enregistrer un appel de fonds ou le solde annuel du syndic (lu sur une pièce reçue), l'archiver |
 | `lister_alertes` | tarifs manquants, révisions possibles, locataires sans e-mail… |
 | `preparer_document` | quittance, avis d'échéance, régularisation, courrier de révision (PDF) |
-| `explorer_archives` | parcourir les dossiers des archives du NAS (lecture seule) |
+| `explorer_archives` | parcourir les dossiers des archives du NAS (lecture seule), y compris par bien, année et type |
+| `apercu_rangement_archives` | aperçu du rangement des anciens fichiers posés à plat (lecture seule, rien n'est déplacé) |
 | `definir_dossier_archives` | choisir le dossier où les documents d'un bien peuvent être rangés |
 | `lister_pieces_a_traiter` | factures envoyées depuis le téléphone, mémoire des fournisseurs, biens et clés |
 | `lire_piece` | regarder une facture (image de la photo ; texte et pages d'un PDF) |
@@ -185,7 +186,8 @@ trimestriel au comptable.
      de répartition : elle comptera dans les régularisations de charges), et/ou
      comme **charge déductible** (bilan fiscal) ; la facture devient le
      justificatif, visible dans la fiche de l'immeuble ;
-   - en ranger une **copie** dans le dossier d'archives du bien, nommée
+   - en ranger une **copie** dans le dossier d'archives du bien, sous l'année et
+     le type de la facture (`2026/Énergie/`), nommée
      « 2026-11-20 EDF - Électricité parties communes - 87,30 €.jpg » ;
    - **retenir le fournisseur** (bien, n° de client ou de contrat, clé, type de
      charge) pour classer seul ses prochaines factures.
@@ -319,10 +321,75 @@ ci-dessous). Les règles sont dans le code (`gestion_locative/core/archives.py`)
 - **Lecture** : partout dans ce dossier, pour le parcourir.
 - **Écriture** : uniquement dans le **dossier choisi pour chaque bien**
   (fiche de l'immeuble → *Modifier*, ou avec Claude), et uniquement des
-  **nouveaux fichiers**. Jamais d'écrasement : si un fichier du même nom existe,
-  le nouveau reçoit un suffixe « -2 ». Jamais de déplacement ni de suppression.
+  **nouveaux fichiers**, rangés par année puis par type (ci-dessous). Jamais
+  d'écrasement : si un fichier du même nom existe, le nouveau reçoit un suffixe
+  « -2 » ; s'il a exactement le même contenu, il n'est pas recopié. Jamais de
+  déplacement ni de suppression (seule exception : la commande de rangement des
+  anciens fichiers, lancée par vous, qui déplace sans rien supprimer).
 - Impossible de sortir du dossier partagé (« .. », liens symboliques…).
 - Un bien sans dossier choisi : rien ne peut y être enregistré.
+
+### Rangement par année et par type
+
+Chaque document va dans `<dossier du bien>/<AAAA>/<Type>/<nom du fichier>`, par
+exemple `Bien A/Archives/2026/Énergie/2026-11-27 EDF - Electricite - 87,30 €.pdf`.
+Les sous-dossiers sont créés au besoin (un dossier « énergie » déjà créé à la
+main est réutilisé).
+
+- **Année** : date du document (date de la facture, de l'appel du syndic, fin
+  d'un relevé, début de la période d'une quittance, fin de la période d'une
+  régularisation, date d'application d'une révision).
+- **Types** (noms exacts des dossiers) : Banque, Énergie, Eau, Impôts et taxes,
+  Assurances, Copropriété, Travaux et entretien, Honoraires, Locataires, Divers.
+- **Comment le type est choisi** :
+  - relevé du syndic → Copropriété ; quittances, avis d'échéance,
+    régularisations, révisions → Locataires ; relevé bancaire → Banque ;
+  - facture → le dossier **retenu pour ce fournisseur** (mémoire des
+    fournisseurs, page Factures), sinon d'après le type de charge (taxe foncière
+    → Impôts et taxes, assurance PNO → Assurances…), une facture d'eau au m³,
+    puis le nom du fournisseur et le libellé (EDF → Énergie, Veolia → Eau…) ;
+  - rien de reconnu → Divers.
+  Claude peut aussi forcer le dossier (paramètre `type_archive`), et vous pouvez
+  lui dire « range toujours les factures de X dans Travaux » : c'est retenu.
+
+### Ranger les anciens fichiers (une seule fois)
+
+Les fichiers enregistrés avant ce rangement sont « à plat » dans le dossier du
+bien. La commande `ranger_archives` les range une fois pour toutes :
+
+- elle ne regarde que les fichiers posés **directement** dans le dossier
+  d'archives de chaque bien (pas vos sous-dossiers, rien ailleurs) ;
+- elle ne **supprime rien** et n'**écrase rien** ; les liens de l'application
+  (pièces reçues, quittances envoyées) sont mis à jour pour suivre les fichiers ;
+- l'année et le type viennent de la fiche de l'application quand le fichier y
+  est relié, sinon du nom du fichier ; à défaut, l'année de modification du
+  fichier et le dossier Divers, avec la mention **À VÉRIFIER** ;
+- **doublons** : deux fichiers au contenu identique sont rangés côte à côte,
+  la copie avec « (doublon) » dans son nom ; un « nom-2.pdf » à côté d'un
+  « nom.pdf » différent reçoit « (doublon probable) ». À trier ensuite à la main.
+
+**1. Aperçu, sans rien toucher.** Le plus simple : demander à Claude « montre-moi
+l'aperçu du rangement des archives » (outil `apercu_rangement_archives`). Ou,
+sur le NAS, une tâche du Planificateur de tâches (utilisateur root, exécutée
+une fois à la main) :
+
+```bash
+docker exec gestion_locative python manage.py ranger_archives > /volume1/docker/gestion-locative/apercu-rangement.txt 2>&1
+```
+
+puis ouvrir `apercu-rangement.txt` dans File Station : chaque ligne donne
+l'ancien nom → le nouveau chemin, et pourquoi.
+
+**2. Rangement**, une fois l'aperçu vérifié, avec `--apply` :
+
+```bash
+docker exec gestion_locative python manage.py ranger_archives --apply > /volume1/docker/gestion-locative/rangement.txt 2>&1
+```
+
+Le résultat liste chaque fichier déplacé ; un journal est aussi gardé dans le
+dossier des données de l'application (`rangement_archives_AAAAMMJJ-HHMMSS.txt`).
+Relancer la commande ensuite ne fait plus rien (« Rien à ranger »). Option
+`--immeuble <n°>` pour un seul bien.
 
 ### Installation : partager le dossier avec l'application (une fois)
 

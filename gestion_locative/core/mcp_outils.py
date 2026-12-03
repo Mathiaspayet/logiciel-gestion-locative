@@ -24,7 +24,7 @@ from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 
-from . import archives, documents, pieces
+from . import archives, documents, pieces, rangement
 from .calculators import BailCalculator
 from .models import (
     Bail, ChargeFiscale, CleRepartition, Depense, EcheanceCredit, EnvoiEmail, Fournisseur, Immeuble,
@@ -65,6 +65,12 @@ TEXTE = {"type": "string"}
 BOOLEEN = {"type": "boolean"}
 NOMBRE = {"type": "number"}
 DATE = {"type": "string", "description": "Date au format AAAA-MM-JJ."}
+TYPE_ARCHIVE = {
+    "type": "string", "enum": list(archives.TYPES_ARCHIVE),
+    "description": "Dossier de rangement dans les archives, sous l'année du document : "
+                   + ", ".join(f"{code} = « {nom} »" for code, nom in archives.TYPES_ARCHIVE.items())
+                   + ". Facultatif : déduit automatiquement sinon.",
+}
 
 
 def outil(nom, titre, description, proprietes=None, requis=(), lecture_seule=False, destructif=False):
@@ -203,9 +209,9 @@ def _url(chemin):
     return f"{URL_BASE.get()}{chemin}"
 
 
-def _erreur_archives(fonction, *args):
+def _erreur_archives(fonction, *args, **kwargs):
     try:
-        return fonction(*args)
+        return fonction(*args, **kwargs)
     except archives.ErreurArchives as e:
         raise ErreurOutil(str(e))
 
@@ -610,7 +616,8 @@ def lister_alertes(utilisateur):
     "type=regularisation : date_debut et date_fin ; enregistrer_regularisation=true l'ajoute aussi à "
     "l'historique du bail (à demander explicitement à la personne). "
     "type=revision_loyer : nouvel_indice, trimestre (ex. « T3 2026 ») et date_application ; produit le "
-    "courrier seulement, sans créer la nouvelle tarification.",
+    "courrier seulement, sans créer la nouvelle tarification. Archivé dans <dossier du bien>/<année>/Locataires "
+    "(année : début de la première période, fin d'une régularisation, date d'application d'une révision).",
     {
         "type": {"type": "string", "enum": list(documents.TYPES)},
         "bail_id": ENTIER,
@@ -620,12 +627,14 @@ def lister_alertes(utilisateur):
         "nouvel_indice": NOMBRE, "trimestre": TEXTE, "date_application": DATE,
         "archiver": {"type": "boolean", "description": "Enregistrer aussi le PDF dans le dossier d'archives du bien."},
         "conserver": {"type": "boolean", "description": "Garder une copie dans « Documents générés » (par défaut : oui)."},
+        "type_archive": TYPE_ARCHIVE,
     },
     requis=("type", "bail_id"),
 )
 def preparer_document(utilisateur, type, bail_id, mois=None, date_debut=None, date_fin=None,
                       enregistrer_regularisation=False, nouvel_indice=None, trimestre=None,
-                      date_application=None, archiver=False, conserver=True):
+                      date_application=None, archiver=False, conserver=True, type_archive=None):
+    type_archive = _erreur_archives(rangement.verifier_type, type_archive) or 'locataires'
     params = {"type": type, "bail_id": bail_id}
     if type in ('quittance', 'avis_echeance'):
         params["mois"] = mois or []
@@ -651,9 +660,8 @@ def preparer_document(utilisateur, type, bail_id, mois=None, date_debut=None, da
 
     chemin_archive = None
     if archiver:
-        chemin_archive = _erreur_archives(
-            archives.enregistrer_nouveau_fichier, document['bail'].local.immeuble,
-            document['nom_fichier'], document['pdf'])
+        chemin_archive = _archiver(document['bail'].local.immeuble, document['nom_fichier'], document['pdf'],
+                                   document['date_document'].year, type_archive)
 
     lien = _url(reverse('app_document_lien', kwargs={'jeton': documents.jeton_de_lien(params)}))
     return {
@@ -674,17 +682,55 @@ def preparer_document(utilisateur, type, bail_id, mois=None, date_debut=None, da
 @outil(
     "explorer_archives", "Parcourir les archives du NAS",
     "Liste les sous-dossiers et fichiers d'un dossier des archives (lecture seule). chemin vide = racine. "
-    "Indique aussi quel dossier est choisi pour chaque immeuble.",
-    {"chemin": {"type": "string", "description": "Chemin relatif à la racine des archives, ex. « Appart A/Factures »."}},
+    "Indique aussi quel dossier est choisi pour chaque immeuble. Les documents y sont rangés par année puis "
+    "par type : <dossier du bien>/<AAAA>/<Type>/. Avec immeuble_id (au lieu de chemin) : part du dossier du "
+    "bien, puis de l'année (annee) et du type (type_archive) s'ils sont donnés.",
+    {"chemin": {"type": "string", "description": "Chemin relatif à la racine des archives, ex. « Appart A/Factures »."},
+     "immeuble_id": ENTIER, "annee": ENTIER, "type_archive": TYPE_ARCHIVE},
     lecture_seule=True,
 )
-def explorer_archives(utilisateur, chemin=''):
+def explorer_archives(utilisateur, chemin='', immeuble_id=None, annee=None, type_archive=None):
+    if immeuble_id is not None:
+        chemin = _erreur_archives(archives.chemin_de_rangement, _immeuble(immeuble_id), annee, type_archive)
+    elif annee is not None or type_archive is not None:
+        raise ErreurOutil("annee et type_archive s'utilisent avec immeuble_id.")
     contenu = _erreur_archives(archives.lister, chemin)
     contenu["dossiers_choisis"] = [
         {"immeuble_id": i.pk, "immeuble": i.nom, "dossier": i.dossier_archives or None}
         for i in Immeuble.objects.order_by('nom')
     ]
     return contenu
+
+
+@outil(
+    "apercu_rangement_archives", "Aperçu du rangement des anciennes archives",
+    "Lecture seule, rien n'est déplacé : pour chaque dossier d'archives de bien, les fichiers encore posés "
+    "à plat (pas dans <année>/<type>/) et où le rangement les mettrait (ancien -> nouveau), d'après la base "
+    "(pièces reçues, quittances envoyées) puis le nom du fichier ; « a_verifier » quand le type ou l'année "
+    "sont devinés ; doublons signalés (identique = même contenu, probable = « nom-2 » à côté de « nom » "
+    "au contenu différent), rangés eux aussi avec la mention dans leur nom. Le rangement lui-même se fait "
+    "sur le NAS par la commande « python manage.py ranger_archives --apply », lancée par la personne.",
+    {"immeuble_id": ENTIER, "limite": ENTIER},
+    lecture_seule=True,
+)
+def apercu_rangement_archives(utilisateur, immeuble_id=None, limite=300):
+    immeubles = [_immeuble(immeuble_id)] if immeuble_id is not None else None
+    plan = _erreur_archives(rangement.planifier, immeubles)
+    limite = max(1, min(int(limite or 300), 1000))
+    reste = limite
+    dossiers = []
+    for dossier in plan['dossiers']:
+        montres = dossier['deplacements'][:reste]
+        reste -= len(montres)
+        dossiers.append({
+            "dossier": dossier['dossier'], "immeubles": dossier['immeubles'],
+            "nombre_a_ranger": len(dossier['deplacements']),
+            "deplacements": [{k: d[k] for k in ('ancien', 'nouveau', 'origine', 'a_verifier', 'doublon',
+                                                'doublon_de', 'nom_deja_pris', 'lie_a')} for d in montres],
+            "sous_dossiers_non_touches": dossier['sous_dossiers_non_touches'],
+        })
+    return {"dossiers": dossiers, "totaux": plan['totaux'], "erreurs": plan['erreurs'],
+            "liste_tronquee": plan['totaux']['fichiers'] > limite}
 
 
 @outil(
@@ -722,6 +768,12 @@ STATUTS_PIECE = {'a_traiter': ['A_TRAITER'], 'traitee': ['TRAITEE'], 'ignoree': 
                  'toutes': ['A_TRAITER', 'TRAITEE', 'IGNOREE']}
 
 
+def _archiver(immeuble, nom_fichier, contenu, annee, type_archive):
+    """Copie dans <dossier du bien>/<année du document>/<Type>/ ; renvoie le chemin relatif."""
+    return _erreur_archives(archives.enregistrer_nouveau_fichier, immeuble, nom_fichier, contenu,
+                            annee=annee, type_archive=type_archive)
+
+
 def _piece(piece_id):
     piece = PieceRecue.objects.filter(pk=piece_id).first()
     if not piece:
@@ -754,6 +806,7 @@ def _fournisseur_resume(f):
         "cle_repartition_id": f.cle_repartition_id,
         "cle_repartition": f.cle_repartition.nom if f.cle_repartition else None,
         "type_charge_fiscale": f.type_charge_fiscale or None,
+        "type_archive": f.type_archive or None,
         "libelle_habituel": f.libelle or None, "payee_compte_perso_habituellement": f.payee_compte_perso,
         "notes": f.notes or None,
         "nombre_factures": f.nombre_factures, "derniere_facture": f.derniere_facture,
@@ -869,7 +922,9 @@ def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
     "(type_charge_fiscale obligatoire) ; les_deux = les deux (montant_a_repartir et montant_deductible "
     "si la facture se partage, ex. taxe foncière et taxe d'ordures ménagères) ; archive = seulement "
     "archiver. La pièce devient le justificatif. Avec archiver (par défaut), une copie est enregistrée "
-    "dans le dossier d'archives du bien, nommée « date fournisseur - libellé - montant ». Le fournisseur "
+    "dans le dossier d'archives du bien, sous <année de la facture>/<type>/, nommée « date fournisseur - "
+    "libellé - montant » ; type_archive (facultatif) force le dossier, sinon il vient de la mémoire du "
+    "fournisseur, puis du type de charge et du nom (EDF -> Énergie...), et il est retenu. Le fournisseur "
     "est retenu pour la prochaine fois (reference_fournisseur = n° de client ou de contrat, "
     "notes_fournisseur = ce qui aidera à classer ses prochaines factures). payee_compte_perso=true si "
     "la facture a été payée depuis le compte personnel et non le compte de la gestion (signalé au "
@@ -904,6 +959,7 @@ def lire_piece(utilisateur, piece_id, page=1, avec_images=True):
         "notes_fournisseur": TEXTE,
         "payee_compte_perso": BOOLEEN,
         "archiver": BOOLEEN,
+        "type_archive": TYPE_ARCHIVE,
         "confirmer_doublon": BOOLEEN,
     },
     requis=("piece_id", "immeuble_id", "fournisseur", "date", "montant", "libelle", "destination"),
@@ -912,7 +968,8 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
                     cle_repartition_id=None, montant_a_repartir=None, date_debut=None, date_fin=None,
                     type_charge_fiscale=None, montant_deductible=None, annee_fiscale=None,
                     reference_fournisseur='', notes_fournisseur=None, payee_compte_perso=False, archiver=True,
-                    confirmer_doublon=False, volume_m3=None, montant_tva=None, est_une_taxe=False):
+                    confirmer_doublon=False, volume_m3=None, montant_tva=None, est_une_taxe=False,
+                    type_archive=None):
     piece = _piece(piece_id)
     if piece.statut != 'A_TRAITER':
         raise ErreurOutil(f"Cette pièce est déjà « {piece.get_statut_display()} » : {piece.resultat}")
@@ -929,6 +986,10 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
     reference = (reference_fournisseur or '').strip()[:100]
     if code == 'ARCHIVE' and not archiver:
         raise ErreurOutil("destination=archive avec archiver=false : il n'y aurait rien à faire.")
+    type_choisi = _erreur_archives(rangement.verifier_type, type_archive)
+    type_archive = rangement.type_pour_facture(
+        type_choisi, _memoire_du_fournisseur(nom_fournisseur, immeuble, reference), volume_m3,
+        type_charge_fiscale or '', nom_fournisseur, libelle)
 
     a_repartir = deductible = None
     cle = None
@@ -991,14 +1052,14 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
     # l'erreur annule tout ce qui précède (transaction de appeler()).
     chemin_archive = ''
     if archiver:
-        chemin_archive = _erreur_archives(
-            archives.enregistrer_nouveau_fichier, immeuble,
-            pieces.nom_archive(piece, date_facture, nom_fournisseur, libelle, total),
-            pieces.lire_contenu(piece))
+        chemin_archive = _archiver(immeuble, pieces.nom_archive(piece, date_facture, nom_fournisseur, libelle, total),
+                                   pieces.lire_contenu(piece), date_facture.year, type_archive)
         resultat.append(f"archivée dans « {chemin_archive} »")
 
+    # Le dossier n'est retenu que s'il a été choisi ou reconnu (pas le repli « Divers »).
     memoire = _retenir_fournisseur(nom_fournisseur, immeuble, reference, code, cle, type_charge_fiscale or '',
-                                   libelle, notes_fournisseur, date_facture, payee_compte_perso)
+                                   libelle, notes_fournisseur, date_facture, payee_compte_perso,
+                                   type_archive=type_archive if type_choisi or type_archive != 'divers' else None)
     if payee_compte_perso:
         resultat.append("payée par le compte perso")
 
@@ -1029,17 +1090,25 @@ def classer_facture(utilisateur, piece_id, immeuble_id, fournisseur, date, monta
     }
 
 
-def _retenir_fournisseur(nom, immeuble, reference, destination, cle, type_charge, libelle, notes, date_facture,
-                         payee_compte_perso=False):
-    """Met à jour (ou crée) la ligne de mémoire du fournisseur pour ce bien."""
+def _memoire_du_fournisseur(nom, immeuble, reference):
+    """Ligne de mémoire existante du fournisseur pour ce bien (ou None)."""
     du_bien = Fournisseur.objects.filter(nom__iexact=nom, immeuble=immeuble)
     memoire = du_bien.filter(reference__iexact=reference).first()
     if memoire is None and not reference and du_bien.count() == 1:
         memoire = du_bien.first()
     if memoire is None and reference:
         memoire = du_bien.filter(reference='').first()
+    return memoire
+
+
+def _retenir_fournisseur(nom, immeuble, reference, destination, cle, type_charge, libelle, notes, date_facture,
+                         payee_compte_perso=False, type_archive=None):
+    """Met à jour (ou crée) la ligne de mémoire du fournisseur pour ce bien."""
+    memoire = _memoire_du_fournisseur(nom, immeuble, reference)
     if memoire is None:
         memoire = Fournisseur(nom=nom, immeuble=immeuble)
+    if type_archive:
+        memoire.type_archive = type_archive
     if reference:
         memoire.reference = reference
     memoire.destination = destination
@@ -1085,12 +1154,14 @@ def ignorer_piece(utilisateur, piece_id, raison):
         "destination": {"type": "string", "enum": list(DESTINATIONS)},
         "cle_repartition_id": ENTIER,
         "type_charge_fiscale": {"type": "string", "enum": TYPES_CHARGE_FISCALE},
+        "type_archive": {**TYPE_ARCHIVE, "description": "Dossier de rangement de ses factures dans les archives "
+                                                        "(sous l'année) : " + ", ".join(archives.TYPES_ARCHIVE)},
         "libelle": TEXTE, "notes": TEXTE, "payee_compte_perso": BOOLEEN, "supprimer": BOOLEEN,
     },
 )
 def memoriser_fournisseur(utilisateur, fournisseur_id=None, nom=None, immeuble_id=None, reference=None,
                           destination=None, cle_repartition_id=None, type_charge_fiscale=None, libelle=None,
-                          notes=None, payee_compte_perso=None, supprimer=False):
+                          notes=None, payee_compte_perso=None, supprimer=False, type_archive=None):
     if fournisseur_id:
         memoire = Fournisseur.objects.filter(pk=fournisseur_id).first()
         if not memoire:
@@ -1123,6 +1194,8 @@ def memoriser_fournisseur(utilisateur, fournisseur_id=None, nom=None, immeuble_i
         memoire.cle_repartition = None
     if type_charge_fiscale is not None:
         memoire.type_charge_fiscale = type_charge_fiscale
+    if type_archive is not None:
+        memoire.type_archive = _erreur_archives(rangement.verifier_type, type_archive) or ''
     if libelle is not None:
         memoire.libelle = libelle.strip()[:200]
     if notes is not None:
@@ -1231,11 +1304,15 @@ def operations_attendues(utilisateur, date_debut, date_fin):
     "de novembre vérifié : 5 loyers reçus, manque A2 (650 €) »). Avec immeuble_id, en range aussi une "
     "copie dans le dossier d'archives de ce bien, sous nom_fichier (sans extension, ex. « 2026-11 Relevé "
     "Banque Populaire » ; par défaut date du jour + nom d'origine). date_document : date du document, ou "
-    "dernier jour d'un relevé (le range dans le bon trimestre pour le point comptable).",
-    {"piece_id": ENTIER, "resume": TEXTE, "immeuble_id": ENTIER, "nom_fichier": TEXTE, "date_document": DATE},
+    "dernier jour d'un relevé (le range dans le bon trimestre pour le point comptable, et sous la bonne année "
+    "dans les archives). Rangée dans <dossier du bien>/<année>/<type>/ : type_archive conseillé (banque "
+    "pour un relevé bancaire, impots pour un avis de taxe...), sinon déduit du nom (relevé -> Banque).",
+    {"piece_id": ENTIER, "resume": TEXTE, "immeuble_id": ENTIER, "nom_fichier": TEXTE, "date_document": DATE,
+     "type_archive": TYPE_ARCHIVE},
     requis=("piece_id", "resume"),
 )
-def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichier=None, date_document=None):
+def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichier=None, date_document=None,
+                     type_archive=None):
     piece = _piece(piece_id)
     if piece.statut != 'A_TRAITER':
         raise ErreurOutil(f"Cette pièce est déjà « {piece.get_statut_display()} » : {piece.resultat}")
@@ -1243,6 +1320,8 @@ def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichie
     if not resume:
         raise ErreurOutil("resume ne peut pas être vide.")
     resultat = resume
+    if date_document:
+        piece.date_document = _date_iso(date_document, "date_document")
     if immeuble_id:
         immeuble = _immeuble(immeuble_id)
         extension = os.path.splitext(piece.fichier.name)[1]
@@ -1250,12 +1329,14 @@ def classer_document(utilisateur, piece_id, resume, immeuble_id=None, nom_fichie
             f"{timezone.localdate():%Y-%m-%d} {os.path.splitext(piece.nom_origine)[0]}"
         if base.lower().endswith(extension.lower()):
             base = base[:-len(extension)]
-        piece.chemin_archive = _erreur_archives(
-            archives.enregistrer_nouveau_fichier, immeuble, base + extension, pieces.lire_contenu(piece))
+        dossier = _erreur_archives(rangement.type_pour_document, type_archive, base, piece.nom_origine, resume,
+                                   piece.est_texte)
+        # Année : date du document, sinon celle qui commence le nom (« 2026-11 Relevé... »), sinon l'année en cours.
+        annee = piece.date_document.year if piece.date_document else (
+            rangement.annee_en_tete(base) or timezone.localdate().year)
+        piece.chemin_archive = _archiver(immeuble, base + extension, pieces.lire_contenu(piece), annee, dossier)
         piece.immeuble = immeuble
         resultat += f" — archivé dans « {piece.chemin_archive} »"
-    if date_document:
-        piece.date_document = _date_iso(date_document, "date_document")
     piece.statut = 'TRAITEE'
     piece.traitee_le = timezone.now()
     piece.resultat = resultat
@@ -1339,8 +1420,9 @@ NATURES_COPRO = {'provision': 'PROVISION', 'travaux': 'TRAVAUX', 'solde': 'SOLDE
     "locatif_reel_exercice = total de la colonne locative / « charges locatives » du décompte annuel, sa "
     "part locative est calculée). date_debut/date_fin : trimestre appelé, ou exercice entier pour un "
     "solde. Montants tels qu'écrits par le syndic : montant = total de la ligne fonds de travaux compris. "
-    "Avec piece_id : la pièce sert de justificatif à toutes les lignes, est archivée (archiver) et "
-    "marquée traitée. Proposer le découpage et attendre l'accord pour un nouveau bien.",
+    "Avec piece_id : la pièce sert de justificatif à toutes les lignes, est archivée (archiver, dans "
+    "<dossier du bien>/<année de la 1re ligne>/Copropriété, sauf type_archive) et marquée traitée. Proposer "
+    "le découpage et attendre l'accord pour un nouveau bien.",
     {
         "immeuble_id": ENTIER,
         "lignes": {"type": "array", "items": {"type": "object", "properties": {
@@ -1353,12 +1435,14 @@ NATURES_COPRO = {'provision': 'PROVISION', 'travaux': 'TRAVAUX', 'solde': 'SOLDE
         "cle_repartition_id": ENTIER,
         "syndic": {"type": "string", "description": "Nom court du syndic, retenu dans la mémoire des fournisseurs."},
         "archiver": BOOLEEN,
+        "type_archive": TYPE_ARCHIVE,
     },
     requis=("immeuble_id", "lignes"),
 )
 def classer_releve_copropriete(utilisateur, immeuble_id, lignes, piece_id=None, cle_repartition_id=None,
-                               syndic=None, archiver=True):
+                               syndic=None, archiver=True, type_archive=None):
     immeuble = _immeuble(immeuble_id)
+    type_archive = _erreur_archives(rangement.verifier_type, type_archive) or 'copropriete'
     if not lignes:
         raise ErreurOutil("lignes : au moins une ligne.")
     piece = None
@@ -1418,17 +1502,17 @@ def classer_releve_copropriete(utilisateur, immeuble_id, lignes, piece_id=None, 
         if archiver:
             premier = releves[0]
             nom = (syndic or 'Syndic').strip()[:60]
-            chemin_archive = _erreur_archives(
-                archives.enregistrer_nouveau_fichier, immeuble,
+            chemin_archive = _archiver(
+                immeuble,
                 pieces.nom_archive(piece, premier.date, nom,
                                    f"Copropriété {premier.date_debut:%Y-%m-%d} au {premier.date_fin:%Y-%m-%d}",
                                    sum((r.montant for r in releves), Decimal('0'))),
-                pieces.lire_contenu(piece))
+                pieces.lire_contenu(piece), premier.date.year, type_archive)
             resultat.append(f"archivé dans « {chemin_archive} »")
         if syndic:
             piece.fournisseur = _retenir_fournisseur(
                 syndic.strip()[:200], immeuble, '', 'COPROPRIETE', cle, '', releves[0].description[:200],
-                None, releves[0].date)
+                None, releves[0].date, type_archive=type_archive)
         piece.statut = 'TRAITEE'
         piece.traitee_le = timezone.now()
         piece.immeuble = immeuble
