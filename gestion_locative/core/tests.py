@@ -2270,6 +2270,7 @@ class McpConnexionTests(McpFixture):
             "lister_telechargements_chrome", "importer_telechargements_chrome", "preparer_depot_comptable",
             "decrire_donnees", "lister_objets", "enregistrer_objet", "supprimer_objet",
             "lire_charges", "lire_eau", "lire_copropriete", "classer_releve_copropriete",
+            "apercu_rangement_archives",
         })
 
     def test_renouvellement_du_jeton(self):
@@ -2448,11 +2449,13 @@ class McpOutilsTests(McpFixture):
         for _ in range(2):
             erreur, doc = self.outil(self.jeton, "preparer_document", type="quittance", bail_id=self.bail.pk,
                                      mois=[mois], archiver=True)
-        fichiers = sorted(p.name for p in (self.archives / "Residence A" / "Factures").iterdir())
-        self.assertEqual(len(fichiers), 3)  # edf.pdf + 2 quittances (la 2e suffixée « -2 »)
-        self.assertTrue(any(n.endswith("-2.pdf") for n in fichiers))
-        self.assertEqual((self.archives / "Residence A" / "Factures" / "edf.pdf").read_bytes(),
-                         b"%PDF-1.4 existant")
+        # Rangée sous <année de la période>/Locataires ; l'existant n'est pas touché
+        dossier = self.archives / "Residence A" / "Factures"
+        self.assertEqual(sorted(p.name for p in dossier.iterdir()), [mois[:4], "edf.pdf"])
+        self.assertTrue(doc["archive"]["chemin"].startswith(f"Residence A/Factures/{mois[:4]}/Locataires/Quittance "))
+        # Refaite : nom suffixé « -2 », ou rien de recopié si le PDF est identique octet pour octet
+        self.assertIn(len(list((dossier / mois[:4] / "Locataires").iterdir())), (1, 2))
+        self.assertEqual((dossier / "edf.pdf").read_bytes(), b"%PDF-1.4 existant")
 
         # Le fichier archivé s'ouvre depuis l'application (connexion exigée)
         self.client.force_login(self.user)
@@ -2795,9 +2798,10 @@ class FacturesTests(FacturesFixture):
         self.assertEqual(piece.statut, "TRAITEE")
         self.assertEqual(piece.depense, depense)
 
-        # Copie fidèle dans le dossier du bien, sans toucher à l'existant
+        # Copie fidèle dans le dossier du bien, rangée sous 2026/Énergie (EDF), sans toucher à l'existant
         archive = self.archives / resultat["archive"]["chemin"]
-        self.assertEqual(archive.name, "2026-10-15 EDF - Electricite communs - 123,45 €.jpg")
+        self.assertEqual(resultat["archive"]["chemin"],
+                         "Residence A/Factures/2026/Énergie/2026-10-15 EDF - Electricite communs - 123,45 €.jpg")
         self.assertEqual(archive.read_bytes(), self.photo)
         self.assertEqual((self.archives / "Residence A" / "Factures" / "edf.pdf").read_bytes(),
                          b"%PDF-1.4 existant")
@@ -2806,6 +2810,8 @@ class FacturesTests(FacturesFixture):
         self.assertEqual((memoire.nom, memoire.reference, memoire.immeuble, memoire.cle_repartition,
                           memoire.nombre_factures, memoire.notes),
                          ("EDF", "PDL 123", self.immeuble, self.cle, 1, "Facture bimestrielle"))
+        self.assertEqual(memoire.type_archive, "energie")  # le dossier reconnu est retenu
+        self.assertEqual(resultat["fournisseur_memorise"]["type_archive"], "energie")
         self.assertEqual(resultat["reste_a_traiter"], 0)
 
         # Déjà traitée : on ne la classe pas deux fois
@@ -2965,6 +2971,8 @@ class CoproprieteMcpTests(FacturesFixture):
         self.assertEqual(piece.montant, Decimal("224.48"))        # 259,88 - 35,40
         self.assertEqual(ReleveCopropriete.objects.get(pk=appel["id"]).justificatif.name, piece.fichier.name)
         self.assertTrue((self.archives / resultat["archive"]["chemin"]).exists())
+        self.assertTrue(resultat["archive"]["chemin"].startswith("Residence A/Factures/2026/Copropriété/2026-01-05 "))
+        self.assertEqual(Fournisseur.objects.get(nom="Syndic A").type_archive, "copropriete")
 
         erreur, liste = self.outil(self.jeton, "lister_pieces_a_traiter", statut="toutes")
         self.assertTrue(liste["immeubles"][0]["en_copropriete"])
@@ -3078,7 +3086,8 @@ class ReleveBancaireTests(FacturesFixture):
                                       resume="Relevé de novembre vérifié : loyer reçu",
                                       immeuble_id=self.immeuble.pk, nom_fichier="2026-11 Releve banque")
         self.assertFalse(erreur, resultat)
-        self.assertEqual(resultat["archive"]["chemin"], "Residence A/Factures/2026-11 Releve banque.csv")
+        # Relevé : rangé sous l'année écrite au début du nom, dans Banque
+        self.assertEqual(resultat["archive"]["chemin"], "Residence A/Factures/2026/Banque/2026-11 Releve banque.csv")
         self.assertEqual((self.archives / resultat["archive"]["chemin"]).read_bytes(), RELEVE_CSV)
         piece.refresh_from_db()
         self.assertEqual(piece.statut, "TRAITEE")
@@ -3182,7 +3191,9 @@ class EmailsTests(McpFixture):
         self.assertTrue(contenu.startswith(b"%PDF"))
         envoi = EnvoiEmail.objects.get()
         self.assertTrue(envoi.reussi and envoi.automatique)
-        self.assertTrue((dossier / Path(envoi.chemin_archive).name).exists())
+        self.assertTrue(envoi.chemin_archive.startswith(f"Residence A/Factures/{envoi.periode.year}/Locataires/"))
+        self.assertTrue((self.archives / envoi.chemin_archive).is_file())
+        self.assertEqual([p.name for p in dossier.iterdir() if p.is_file()], ["edf.pdf"])
         self.assertEqual(DocumentGenere.objects.get().source, "EMAIL")
 
         # Jamais deux fois la même période ; pas d'envoi tardif au-delà du rattrapage
@@ -3604,3 +3615,295 @@ class DonneesGeneriquesTests(McpFixture):
         self.assertFalse(BailTarification.objects.filter(bail_id=self.bail.pk).exists())
         erreur, message = self.appel("supprimer_objet", type="echeance_credit", id=1, confirmer=True)
         self.assertTrue(erreur)
+
+
+# =============================================================================
+# Archives rangées par année puis par type (<dossier du bien>/<AAAA>/<Type>/)
+# =============================================================================
+import unicodedata  # noqa: E402
+
+from core import archives as archives_nas  # noqa: E402
+from core import rangement  # noqa: E402
+
+
+class RangementDesArchivesTests(FacturesFixture):
+    """Calcul du chemin d'arrivée et déduction du type, à l'écriture."""
+
+    def setUp(self):
+        super().setUp()
+        self.immeuble.dossier_archives = "Residence A/Factures"
+        self.immeuble.save()
+        self.dossier = self.archives / "Residence A" / "Factures"
+
+    def memoriser(self, **arguments):
+        """memoriser_fournisseur a un paramètre « nom », comme l'aide outil() : appel direct."""
+        resultat = self.rpc(self.jeton, "tools/call", {"name": "memoriser_fournisseur", "arguments": arguments})
+        texte = resultat["result"]["content"][0]["text"]
+        return resultat["result"]["isError"], (texte if resultat["result"]["isError"] else json.loads(texte))
+
+    def ecrire(self, nom, contenu, annee=2026, type_archive='energie'):
+        return archives_nas.enregistrer_nouveau_fichier(self.immeuble, nom, contenu, annee=annee,
+                                                        type_archive=type_archive)
+
+    def test_chemin_annee_puis_type_sous_dossiers_crees(self):
+        chemin = self.ecrire("2026-11-27 EDF - elec 11_2026 - 87,30 €.pdf", b"facture 1")
+        self.assertEqual(chemin, "Residence A/Factures/2026/Énergie/2026-11-27 EDF - elec 11_2026 - 87,30 €.pdf")
+        self.assertEqual((self.archives / chemin).read_bytes(), b"facture 1")
+        self.assertEqual(self.ecrire("x.pdf", b"x", 2024, 'impots'), "Residence A/Factures/2024/Impôts et taxes/x.pdf")
+        # L'existant n'est pas touché
+        self.assertEqual((self.dossier / "edf.pdf").read_bytes(), b"%PDF-1.4 existant")
+
+    def test_jamais_d_ecrasement_et_pas_de_copie_identique(self):
+        premier = self.ecrire("facture.pdf", b"version 1")
+        self.assertEqual(self.ecrire("facture.pdf", b"version 2"), premier.replace("facture.pdf", "facture-2.pdf"))
+        # Même contenu qu'un fichier déjà là (nom ou nom-2) : rien n'est recopié
+        self.assertEqual(self.ecrire("facture.pdf", b"version 1"), premier)
+        self.assertEqual(self.ecrire("facture.pdf", b"version 2"), premier.replace("facture.pdf", "facture-2.pdf"))
+        self.assertEqual(sorted(p.name for p in (self.dossier / "2026" / "Énergie").iterdir()),
+                         ["facture-2.pdf", "facture.pdf"])
+        self.assertEqual((self.dossier / "2026" / "Énergie" / "facture.pdf").read_bytes(), b"version 1")
+
+    def test_dossier_existant_reutilise_malgre_casse_et_accents(self):
+        # Créé depuis un Mac : accents « décomposés » et minuscules
+        (self.dossier / "2026" / unicodedata.normalize('NFD', "énergie")).mkdir(parents=True)
+        chemin = self.ecrire("a.pdf", b"a")
+        self.assertEqual(len(list((self.dossier / "2026").iterdir())), 1)
+        self.assertTrue((self.archives / chemin).is_file())
+
+    def test_refus_type_inconnu_lien_ou_fichier_a_la_place_du_dossier(self):
+        with self.assertRaises(archives_nas.ErreurArchives):
+            self.ecrire("a.pdf", b"a", type_archive='vacances')
+        with self.assertRaises(archives_nas.ErreurArchives):
+            self.ecrire("a.pdf", b"a", annee=26)
+        (self.dossier / "2025").write_bytes(b"un fichier, pas un dossier")
+        with self.assertRaises(archives_nas.ErreurArchives):
+            self.ecrire("a.pdf", b"a", annee=2025)
+        dehors = Path(tempfile.mkdtemp())
+        os.symlink(dehors, self.dossier / "2024")
+        with self.assertRaises(archives_nas.ErreurArchives):
+            self.ecrire("a.pdf", b"a", annee=2024)
+        self.assertEqual(list(dehors.iterdir()), [])
+        shutil.rmtree(dehors)
+
+    def test_deduction_du_type(self):
+        mots = rangement.type_par_mots_cles
+        self.assertEqual(mots("EDF"), 'energie')
+        self.assertEqual(mots("Veolia"), 'eau')
+        self.assertEqual(mots("Facture d'eau"), 'eau')
+        # Mots entiers : « eau » n'est pas dans « bureau » ni « réseau »
+        self.assertIsNone(mots("Bureau Veritas"))
+        self.assertIsNone(mots("Réseau"))
+        self.assertEqual(mots("Taxe foncière 2025"), 'impots')
+        self.assertEqual(mots("Appel de fonds T1"), 'copropriete')
+        self.assertEqual(mots("Fonds de travaux"), 'copropriete')
+        self.assertEqual(mots("Assurance emprunt"), 'assurances')
+        self.assertEqual(mots("Électricien"), 'travaux')
+        self.assertEqual(mots("Regularisation charges A1 2025-01-01_2025-12-31"), 'locataires')
+        # Le fournisseur passe avant le libellé
+        self.assertEqual(mots("EDF", "Entretien"), 'energie')
+
+        facture = rangement.type_pour_facture
+        self.assertEqual(facture(fournisseur="Inconnu", libelle="Divers"), 'divers')
+        self.assertEqual(facture(type_charge='ASSURANCE_PNO', fournisseur="Inconnu"), 'assurances')
+        self.assertEqual(facture(type_charge='TAXE_FONCIERE'), 'impots')
+        self.assertEqual(facture(volume_m3=Decimal("12"), fournisseur="Régie"), 'eau')
+        memoire = Fournisseur(nom="EDF", type_archive='travaux')
+        self.assertEqual(facture(memoire=memoire, fournisseur="EDF"), 'travaux')  # la mémoire l'emporte
+        self.assertEqual(facture('honoraires', memoire=memoire, fournisseur="EDF"), 'honoraires')  # choix explicite
+        self.assertEqual(facture(memoire=Fournisseur(nom="S", destination='COPROPRIETE')), 'copropriete')
+        with self.assertRaises(archives_nas.ErreurArchives):
+            facture('vacances')
+
+        document = rangement.type_pour_document
+        self.assertEqual(document(nom_fichier="releve", est_csv=True), 'banque')
+        self.assertEqual(document(nom_fichier="2026-11 Relevé", resume="5 loyers reçus"), 'banque')
+        self.assertEqual(document(nom_fichier="Avis de taxe foncière"), 'impots')
+        self.assertEqual(document(nom_fichier="Scan 12", resume="Courrier reçu"), 'divers')
+
+    def test_memoire_du_fournisseur_et_choix_explicite(self):
+        erreur, resultat = self.memoriser(nom="Artisan A", immeuble_id=self.immeuble.pk, type_archive="travaux")
+        self.assertFalse(erreur, resultat)
+        self.assertEqual(resultat["fournisseur"]["type_archive"], "travaux")
+        erreur, resultat = self.outil(
+            self.jeton, "classer_facture", piece_id=self.piece_photo().pk, immeuble_id=self.immeuble.pk,
+            fournisseur="Artisan A", date="2025-06-10", montant=80, libelle="Intervention",
+            destination="charge_fiscale", type_charge_fiscale="AUTRES")
+        self.assertFalse(erreur, resultat)
+        self.assertTrue(resultat["archive"]["chemin"].startswith("Residence A/Factures/2025/Travaux et entretien/"))
+
+        # Fournisseur inconnu sans indice : Divers, et ce repli n'est pas retenu
+        self.envoyer(SimpleUploadedFile("IMG_0002.jpg", photo_de_facture(couleur=(255, 255, 255)),
+                                        content_type="image/jpeg"))
+        piece = PieceRecue.objects.get(nom_origine="IMG_0002.jpg")
+        erreur, resultat = self.outil(
+            self.jeton, "classer_facture", piece_id=piece.pk, immeuble_id=self.immeuble.pk,
+            fournisseur="Societe B", date="2026-02-01", montant=50, libelle="Prestation", destination="archive")
+        self.assertFalse(erreur, resultat)
+        self.assertIn("/2026/Divers/", resultat["archive"]["chemin"])
+        self.assertEqual(Fournisseur.objects.get(nom="Societe B").type_archive, "")
+
+        erreur, message = self.memoriser(nom="X", type_archive="vacances")
+        self.assertTrue(erreur)
+
+    def test_explorer_par_bien_annee_et_type(self):
+        self.ecrire("a.pdf", b"a", 2026, 'eau')
+        erreur, contenu = self.outil(self.jeton, "explorer_archives", immeuble_id=self.immeuble.pk)
+        self.assertEqual(contenu["chemin"], "Residence A/Factures")
+        self.assertEqual([d["nom"] for d in contenu["dossiers"]], ["2026"])
+        erreur, contenu = self.outil(self.jeton, "explorer_archives", immeuble_id=self.immeuble.pk, annee=2026,
+                                     type_archive="eau")
+        self.assertEqual((contenu["chemin"], contenu["fichiers"][0]["nom"]), ("Residence A/Factures/2026/Eau", "a.pdf"))
+        erreur, message = self.outil(self.jeton, "explorer_archives", immeuble_id=self.immeuble.pk, annee=2019)
+        self.assertTrue(erreur)
+        self.assertIn("Pas encore de dossier", message)
+        erreur, message = self.outil(self.jeton, "explorer_archives", annee=2026)
+        self.assertTrue(erreur)
+
+
+class MigrationDesArchivesTests(FacturesFixture):
+    """Commande ranger_archives : aperçu par défaut, --apply range sans rien supprimer ni écraser."""
+
+    def setUp(self):
+        super().setUp()
+        self.donnees = Path(tempfile.mkdtemp())
+        self.reglages_donnees = override_settings(DOSSIER_DONNEES=self.donnees)
+        self.reglages_donnees.enable()
+        self.immeuble.dossier_archives = "Residence A/Factures"
+        self.immeuble.save()
+        d = self.dossier = self.archives / "Residence A" / "Factures"
+        ancien = datetime.datetime(2023, 6, 1, 12).timestamp()
+        fichiers = {
+            "2026-11-27 EDF - elec 11_2026 - 87,30 €.pdf": b"edf novembre",
+            "Regularisation charges A1 2025-01-01_2025-12-31.pdf": b"regul v1",
+            "Regularisation charges A1 2025-01-01_2025-12-31-2.pdf": b"regul v2",
+            "Quittance A1 2026-03.pdf": b"quittance mars",
+            "copie quittance.pdf": b"quittance mars",
+            "scan.pdf": b"scan",
+            "2026-10 Releve.csv": b"date;montant",
+            "2026-05-02 Artisan A - Intervention - 80,00 €.pdf": b"artisan",
+        }
+        for nom, contenu in fichiers.items():
+            (d / nom).write_bytes(contenu)
+        for nom in ("edf.pdf", "scan.pdf", "copie quittance.pdf"):
+            os.utime(d / nom, (ancien, ancien))
+        # Un dossier personnel et un lien : jamais touchés
+        (d / "Anciens").mkdir()
+        (d / "Anciens" / "vieux.pdf").write_bytes(b"vieux")
+        os.symlink(d / "scan.pdf", d / "raccourci.pdf")
+        # Déjà rangé, même nom que l'EDF à ranger mais contenu différent : ne doit pas être écrasé
+        (d / "2026" / "Énergie").mkdir(parents=True)
+        (d / "2026" / "Énergie" / "2026-11-27 EDF - elec 11_2026 - 87,30 €.pdf").write_bytes(b"autre")
+        # Hors du dossier du bien : jamais touché
+        (self.archives / "Residence A" / "hors.pdf").write_bytes(b"hors")
+
+        Fournisseur.objects.create(nom="Artisan A", immeuble=self.immeuble, type_archive='travaux')
+        self.piece = PieceRecue.objects.create(
+            fichier="justificatifs/2026/releve.csv", nom_origine="releve.csv", empreinte="0" * 64,
+            statut="TRAITEE", chemin_archive="Residence A/Factures/2026-10 Releve.csv",
+            date_document=date(2026, 10, 31),
+            resultat="Relevé vérifié — archivé dans « Residence A/Factures/2026-10 Releve.csv »")
+        self.envoi = EnvoiEmail.objects.create(
+            type_envoi="QUITTANCE", bail=self.bail, periode=date(2026, 3, 1), reussi=True,
+            chemin_archive="Residence A/Factures/Quittance A1 2026-03.pdf")
+
+    def tearDown(self):
+        self.reglages_donnees.disable()
+        shutil.rmtree(self.donnees, ignore_errors=True)
+        super().tearDown()
+
+    def contenus(self):
+        """Tous les contenus de fichiers (liens exclus), pour vérifier que rien n'a disparu."""
+        return sorted(p.read_bytes() for p in self.archives.rglob("*") if p.is_file() and not p.is_symlink())
+
+    def lancer(self, *options):
+        sortie = io.StringIO()
+        call_command("ranger_archives", *options, stdout=sortie)
+        return sortie.getvalue()
+
+    def test_apercu_ne_touche_a_rien(self):
+        avant = sorted(str(p) for p in self.archives.rglob("*"))
+        texte = self.lancer()
+        self.assertEqual(sorted(str(p) for p in self.archives.rglob("*")), avant)
+        self.assertIn("APERÇU SEULEMENT", texte)
+        self.assertIn("-> 2025/Locataires/Regularisation charges A1 2025-01-01_2025-12-31-2 (doublon probable).pdf",
+                      texte)
+        self.assertIn("DOUBLON identique à « Quittance A1 2026-03.pdf »", texte)
+        self.assertIn("Autres sous-dossiers, laissés tels quels : Anciens\n", texte)  # 2026 = rangement
+
+        erreur, apercu = self.outil(self.jeton, "apercu_rangement_archives")
+        self.assertFalse(erreur, apercu)
+        self.assertEqual(sorted(str(p) for p in self.archives.rglob("*")), avant)
+        self.assertEqual(apercu["totaux"], {"fichiers": 9, "a_verifier": 2, "doublons": 1,
+                                            "doublons_probables": 1, "relies_a_l_application": 2})
+        nouveaux = {d["ancien"]: d for d in apercu["dossiers"][0]["deplacements"]}
+        self.assertEqual(nouveaux["2026-10 Releve.csv"]["nouveau"], "2026/Banque/2026-10 Releve.csv")
+        self.assertEqual(nouveaux["2026-10 Releve.csv"]["lie_a"], [f"pièce reçue n° {self.piece.pk}"])
+        self.assertEqual(nouveaux["Quittance A1 2026-03.pdf"]["nouveau"], "2026/Locataires/Quittance A1 2026-03.pdf")
+        # Doublon identique : rangé à côté de son original
+        self.assertEqual(nouveaux["copie quittance.pdf"]["nouveau"], "2026/Locataires/copie quittance (doublon).pdf")
+        self.assertEqual(nouveaux["Regularisation charges A1 2025-01-01_2025-12-31.pdf"]["nouveau"],
+                         "2025/Locataires/Regularisation charges A1 2025-01-01_2025-12-31.pdf")
+        self.assertEqual(nouveaux["2026-11-27 EDF - elec 11_2026 - 87,30 €.pdf"]["nouveau"],
+                         "2026/Énergie/2026-11-27 EDF - elec 11_2026 - 87,30 €-2.pdf")
+        self.assertTrue(nouveaux["2026-11-27 EDF - elec 11_2026 - 87,30 €.pdf"]["nom_deja_pris"])
+        self.assertEqual(nouveaux["2026-05-02 Artisan A - Intervention - 80,00 €.pdf"]["nouveau"],
+                         "2026/Travaux et entretien/2026-05-02 Artisan A - Intervention - 80,00 €.pdf")
+        # Inconnus : année de modification, Divers (ou type lu dans le nom), à vérifier
+        self.assertEqual((nouveaux["scan.pdf"]["nouveau"], nouveaux["scan.pdf"]["a_verifier"]),
+                         ("2023/Divers/scan.pdf", True))
+        self.assertEqual((nouveaux["edf.pdf"]["nouveau"], nouveaux["edf.pdf"]["a_verifier"]),
+                         ("2023/Énergie/edf.pdf", True))
+
+    def test_apply_range_met_a_jour_la_base_sans_rien_perdre(self):
+        avant = self.contenus()
+        texte = self.lancer("--apply")
+        self.assertIn("✅ 9 fichier(s) rangé(s).", texte)
+        self.assertEqual(self.contenus(), avant)  # rien de supprimé ni d'écrasé
+        d = self.dossier
+        # À la racine du dossier : plus que des dossiers (et le lien, laissé tel quel)
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["2023", "2025", "2026", "Anciens", "raccourci.pdf"])
+        self.assertEqual((d / "Anciens" / "vieux.pdf").read_bytes(), b"vieux")
+        self.assertEqual((self.archives / "Residence A" / "hors.pdf").read_bytes(), b"hors")
+        self.assertEqual((d / "2026" / "Énergie" / "2026-11-27 EDF - elec 11_2026 - 87,30 €.pdf").read_bytes(),
+                         b"autre")
+        self.assertEqual((d / "2026" / "Énergie" / "2026-11-27 EDF - elec 11_2026 - 87,30 €-2.pdf").read_bytes(),
+                         b"edf novembre")
+        self.assertEqual((d / "2025" / "Locataires" /
+                          "Regularisation charges A1 2025-01-01_2025-12-31-2 (doublon probable).pdf").read_bytes(),
+                         b"regul v2")
+        self.assertEqual((d / "2026" / "Locataires" / "copie quittance (doublon).pdf").read_bytes(), b"quittance mars")
+
+        # Les liens de l'application suivent
+        self.piece.refresh_from_db()
+        self.envoi.refresh_from_db()
+        self.assertEqual(self.piece.chemin_archive, "Residence A/Factures/2026/Banque/2026-10 Releve.csv")
+        self.assertIn("« Residence A/Factures/2026/Banque/2026-10 Releve.csv »", self.piece.resultat)
+        self.assertEqual(self.envoi.chemin_archive, "Residence A/Factures/2026/Locataires/Quittance A1 2026-03.pdf")
+        self.assertTrue((self.archives / self.piece.chemin_archive).is_file())
+
+        # Journal des déplacements, pour revenir en arrière à la main si besoin
+        journaux = list(self.donnees.glob("rangement_archives_*.txt"))
+        self.assertEqual(len(journaux), 1)
+        self.assertIn("scan.pdf  ->  Residence A/Factures/2023/Divers/scan.pdf", journaux[0].read_text())
+
+        # Une deuxième fois : plus rien à ranger
+        self.assertIn("Rien à ranger.", self.lancer("--apply"))
+        self.assertEqual(self.contenus(), avant)
+
+    def test_dossier_en_travers_du_rangement_signale_sans_bloquer(self):
+        (self.dossier / "2026" / "Énergie" / "2026-11-27 EDF - elec 11_2026 - 87,30 €.pdf").unlink()
+        shutil.rmtree(self.dossier / "2026")
+        (self.dossier / "2026").write_bytes(b"un fichier nomme 2026")
+        texte = self.lancer()
+        self.assertIn("non traité", texte)
+        self.assertIn("n'est pas un dossier", texte)
+
+    def test_base_impossible_a_mettre_a_jour_fichier_remis_en_place(self):
+        with mock.patch("core.rangement._mettre_a_jour_la_base", side_effect=RuntimeError("base verrouillée")):
+            texte = self.lancer("--apply", "--immeuble", str(self.immeuble.pk))
+        self.assertIn("non rangé(s)", texte)
+        self.assertIn("ÉCHEC", texte)
+        self.assertTrue((self.dossier / "2026-10 Releve.csv").is_file())
+        self.assertFalse((self.dossier / "2026" / "Banque" / "2026-10 Releve.csv").exists())
+        self.piece.refresh_from_db()
+        self.assertEqual(self.piece.chemin_archive, "Residence A/Factures/2026-10 Releve.csv")

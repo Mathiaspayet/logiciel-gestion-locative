@@ -9,6 +9,9 @@ from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
 
+from .archives import TYPES_ARCHIVE
+
+
 class Proprietaire(models.Model):
     TYPE_CHOICES = [
         ('PARTICULIER', 'Particulier'),
@@ -1283,6 +1286,9 @@ class Fournisseur(models.Model):
                                            blank=True)
     libelle = models.CharField(max_length=200, blank=True, verbose_name="Libellé habituel")
     payee_compte_perso = models.BooleanField(default=False, verbose_name="Habituellement payée par le compte perso")
+    type_archive = models.CharField(
+        max_length=20, blank=True, choices=list(TYPES_ARCHIVE.items()), verbose_name="Dossier de rangement",
+        help_text="Sous-dossier des archives (sous l'année) où ranger ses factures.")
     notes = models.TextField(blank=True)
     nombre_factures = models.PositiveIntegerField(default=0)
     derniere_facture = models.DateField(null=True, blank=True)

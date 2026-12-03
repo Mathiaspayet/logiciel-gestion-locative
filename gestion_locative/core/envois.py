@@ -228,7 +228,8 @@ def envoyer_quittance(bail, periode, reglages, automatique=False):
     if envoi.reussi and reglages.quittances_archiver and immeuble.dossier_archives:
         try:
             envoi.chemin_archive = archives.enregistrer_nouveau_fichier(
-                immeuble, document['nom_fichier'], document['pdf'])
+                immeuble, document['nom_fichier'], document['pdf'],
+                annee=document['date_document'].year, type_archive='locataires')
             envoi.save(update_fields=['chemin_archive'])
         except archives.ErreurArchives as erreur:
             journal.warning("Quittance envoyée mais non archivée : %s", erreur)

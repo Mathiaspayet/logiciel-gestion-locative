@@ -11,13 +11,21 @@ Règles :
 - ÉCRITURE : uniquement dans le dossier d'archives choisi pour un immeuble
   (Immeuble.dossier_archives), et uniquement des fichiers NOUVEAUX :
   jamais d'écrasement, de déplacement ni de suppression. Si un fichier du
-  même nom existe, le nouveau reçoit un suffixe (« -2 », « -3 »...).
+  même nom existe, le nouveau reçoit un suffixe (« -2 », « -3 »...) ; s'il a
+  exactement le même contenu, il n'est pas recopié.
+- RANGEMENT : chaque fichier va dans <dossier du bien>/<AAAA>/<Type>/ (année
+  du document, type parmi TYPES_ARCHIVE), sous-dossiers créés au besoin.
+- Seule exception au « jamais déplacer » : la commande ranger_archives
+  (core/rangement.py), qui range une fois les fichiers posés à plat dans le
+  dossier du bien, par deplacer_sans_ecraser() : sans rien supprimer.
 - Aucun chemin ne peut sortir de la racine (« .. », lien symbolique, chemin
   absolu) : tout est vérifié après résolution du chemin réel.
 """
 import datetime
 import os
 import re
+import stat
+import unicodedata
 from pathlib import Path
 
 from django.conf import settings
@@ -27,6 +35,21 @@ from django.utils import timezone
 NOMS_MASQUES = {'@eaDir', '#recycle', '#snapshot', '.SynologyWorkingDirectory', 'Thumbs.db', 'desktop.ini'}
 NOMBRE_MAX_ELEMENTS = 300
 TAILLE_MAX_FICHIER = 20 * 1024 * 1024  # 20 Mo
+
+# Dossiers de rangement : code (utilisé par l'application et Claude) -> nom
+# exact du dossier créé sous l'année.
+TYPES_ARCHIVE = {
+    'banque': 'Banque',
+    'energie': 'Énergie',
+    'eau': 'Eau',
+    'impots': 'Impôts et taxes',
+    'assurances': 'Assurances',
+    'copropriete': 'Copropriété',
+    'travaux': 'Travaux et entretien',
+    'honoraires': 'Honoraires',
+    'locataires': 'Locataires',
+    'divers': 'Divers',
+}
 
 
 class ErreurArchives(Exception):
@@ -182,21 +205,114 @@ def nom_de_fichier_sur(nom):
     return racine_nom[:150] + extension[:10]
 
 
-def enregistrer_nouveau_fichier(immeuble, nom_fichier, contenu):
-    """Écrit un NOUVEAU fichier dans le dossier d'archives de l'immeuble.
+def _cle_de_nom(nom):
+    """Nom comparable : « Énergie » écrit depuis un Mac (accents décomposés) ou
+    « énergie » désignent le même dossier."""
+    return unicodedata.normalize('NFC', nom).casefold()
 
-    Ne remplace jamais un fichier existant : un suffixe est ajouté au nom.
-    Renvoie le chemin relatif du fichier créé.
-    """
+
+def _verifier_sous_dossier(parent, element):
+    """L'élément doit être un vrai dossier, directement dans parent (pas un lien)."""
+    if element.is_symlink() or element.resolve() != parent / element.name:
+        raise ErreurArchives(f"« {element.name} » est un lien et non un dossier : rangement refusé.")
+    if not element.is_dir():
+        raise ErreurArchives(f"« {element.name} » existe déjà et n'est pas un dossier : rangement impossible.")
+    return element
+
+
+def _trouver_sous_dossier(parent, nom):
+    """Sous-dossier existant de parent portant ce nom (casse et accents tolérés), ou None."""
+    cle = _cle_de_nom(nom)
+    for element in parent.iterdir():
+        if _visible(element.name) and _cle_de_nom(element.name) == cle:
+            return _verifier_sous_dossier(parent, element)
+    return None
+
+
+def _sous_dossier(parent, nom):
+    """Sous-dossier « nom » de parent, créé s'il n'existe pas encore (ajout seulement)."""
+    existant = _trouver_sous_dossier(parent, nom)
+    if existant is not None:
+        return existant
+    nouveau = parent / nom
+    try:
+        os.mkdir(nouveau, 0o775)
+        _meme_proprietaire_que(parent, nouveau)
+    except FileExistsError:
+        pass
+    return _verifier_sous_dossier(parent, nouveau)
+
+
+def _verifier_rangement(annee, type_archive):
+    if type_archive not in TYPES_ARCHIVE:
+        raise ErreurArchives(f"type_archive : valeurs possibles {', '.join(TYPES_ARCHIVE)}.")
+    if not isinstance(annee, int) or not 1900 <= annee <= 2100:
+        raise ErreurArchives(f"Année de rangement invalide : {annee!r}.")
+
+
+def dossier_du_bien(immeuble):
+    """Dossier d'archives de l'immeuble (chemin absolu vérifié), où l'écriture est permise."""
     if not immeuble.dossier_archives:
         raise ErreurArchives(
             f"Aucun dossier d'archives n'est choisi pour « {immeuble.nom} » : l'écriture y est interdite. "
             "Choisissez-le d'abord avec la personne (outil definir_dossier_archives ou fiche de l'immeuble)."
         )
+    return chemin_reel(verifier_dossier_ecriture(immeuble.dossier_archives))
+
+
+def dossier_de_rangement(dossier, annee, type_archive):
+    """<dossier>/<AAAA>/<Type>, sous-dossiers créés au besoin."""
+    _verifier_rangement(annee, type_archive)
+    return _sous_dossier(_sous_dossier(dossier, str(annee)), TYPES_ARCHIVE[type_archive])
+
+
+def chemin_de_rangement(immeuble, annee=None, type_archive=None):
+    """Chemin relatif (lecture) du dossier du bien, de son année, puis de son type.
+
+    Ne crée rien : si le sous-dossier n'existe pas encore, une erreur l'explique.
+    """
+    if not immeuble.dossier_archives:
+        raise ErreurArchives(f"Aucun dossier d'archives n'est choisi pour « {immeuble.nom} ».")
+    dossier = chemin_reel(immeuble.dossier_archives)
+    if not dossier.is_dir():
+        raise ErreurArchives(f"Le dossier d'archives de « {immeuble.nom} » est introuvable.")
+    if type_archive is not None and annee is None:
+        raise ErreurArchives("type_archive demande aussi annee.")
+    for nom in ([str(annee)] if annee is not None else []) + (
+            [TYPES_ARCHIVE.get(type_archive, '')] if type_archive is not None else []):
+        if not nom:
+            raise ErreurArchives(f"type_archive : valeurs possibles {', '.join(TYPES_ARCHIVE)}.")
+        suivant = _trouver_sous_dossier(dossier, nom)
+        if suivant is None:
+            raise ErreurArchives(f"Pas encore de dossier « {nom} » dans « {relatif_depuis(dossier)} ».")
+        dossier = suivant
+    return relatif_depuis(dossier)
+
+
+def _meme_contenu(chemin, contenu):
+    """Le fichier existant (vrai fichier, pas un lien) a-t-il exactement ce contenu ?"""
+    try:
+        infos = os.lstat(chemin)
+        if not stat.S_ISREG(infos.st_mode) or infos.st_size != len(contenu):
+            return False
+        with open(chemin, 'rb') as fichier:
+            return fichier.read() == contenu
+    except OSError:
+        return False
+
+
+def enregistrer_nouveau_fichier(immeuble, nom_fichier, contenu, *, annee, type_archive):
+    """Écrit un NOUVEAU fichier dans <dossier d'archives>/<annee>/<Type>/.
+
+    Ne remplace jamais un fichier existant : un suffixe est ajouté au nom. Si
+    un fichier de ce nom (ou de ses variantes « -2 »...) a déjà exactement ce
+    contenu, rien n'est écrit et son chemin est renvoyé.
+    Renvoie le chemin relatif du fichier.
+    """
+    _verifier_rangement(annee, type_archive)
     if len(contenu) > TAILLE_MAX_FICHIER:
         raise ErreurArchives("Fichier trop volumineux (20 Mo maximum).")
-
-    dossier = chemin_reel(verifier_dossier_ecriture(immeuble.dossier_archives))
+    dossier = dossier_de_rangement(dossier_du_bien(immeuble), annee, type_archive)
     nom = nom_de_fichier_sur(nom_fichier)
     base, extension = os.path.splitext(nom)
 
@@ -206,6 +322,8 @@ def enregistrer_nouveau_fichier(immeuble, nom_fichier, contenu):
             # O_EXCL : échoue si le fichier existe déjà (même un lien symbolique).
             descripteur = os.open(candidat, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o664)
         except FileExistsError:
+            if _meme_contenu(candidat, contenu):
+                return relatif_depuis(candidat)
             continue
         with os.fdopen(descripteur, 'wb') as fichier:
             fichier.write(contenu)
@@ -214,9 +332,45 @@ def enregistrer_nouveau_fichier(immeuble, nom_fichier, contenu):
     raise ErreurArchives("Impossible de trouver un nom de fichier libre.")
 
 
+# --------------------------------------------------------------------------- rangement des anciens fichiers
+
+def fichiers_a_plat(dossier):
+    """Fichiers posés directement dans le dossier d'un bien (pas les sous-dossiers,
+    ni les liens, ni les fichiers cachés ou techniques du NAS)."""
+    fichiers, dossiers = [], []
+    for element in sorted(dossier.iterdir(), key=lambda e: e.name.lower()):
+        if not _visible(element.name) or element.is_symlink():
+            continue
+        if element.is_dir():
+            dossiers.append(element.name)
+        elif element.is_file():
+            fichiers.append(element)
+    return fichiers, dossiers
+
+
+def deplacer_sans_ecraser(source, destination):
+    """Déplace un fichier vers un nom LIBRE du même disque, sans jamais écraser.
+
+    Un « lien dur » crée d'abord le nouveau nom (refusé si ce nom existe), puis
+    l'ancien nom est retiré : le contenu n'est jamais copié ni effacé.
+    """
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    try:
+        os.link(source, destination)
+    except FileExistsError:
+        raise
+    except OSError:
+        # Disque sans liens durs : renommage simple, après la vérification ci-dessus.
+        os.rename(source, destination)
+        return
+    os.unlink(source)
+
+
 def _meme_proprietaire_que(dossier, fichier):
-    """Le conteneur écrit en « root » : on redonne le fichier au propriétaire
-    du dossier, pour que l'utilisateur puisse le gérer normalement depuis le NAS."""
+    """Le conteneur écrit en « root » : on redonne le fichier (ou le sous-dossier)
+    au propriétaire du dossier, pour que l'utilisateur puisse le gérer
+    normalement depuis le NAS."""
     try:
         infos = dossier.stat()
         os.chown(fichier, infos.st_uid, infos.st_gid)

@@ -93,7 +93,10 @@ def produire_document(params, enregistrer_regularisation=False):
     """Fabrique le PDF décrit par params.
 
     Returns:
-        dict: pdf (bytes), nom_fichier, bail, resume (montants lisibles)
+        dict: pdf (bytes), nom_fichier, bail, resume (montants lisibles),
+        date_document (date qui range le document dans les archives : début de
+        la première période, fin d'une régularisation, date de sortie ou
+        d'application d'une révision)
     Raises:
         ErreurDocument
     """
@@ -123,6 +126,7 @@ def produire_document(params, enregistrer_regularisation=False):
             etiquette = debuts[0].strftime('%Y-%m') + (
                 f"_{debuts[-1].strftime('%Y-%m')}" if len(debuts) > 1 else '')
             resume = {'periodes': periodes}
+            date_document = debuts[0]
 
         elif type_document == 'regularisation':
             date_debut = _date(params.get('date_debut'), 'date_debut')
@@ -155,6 +159,7 @@ def produire_document(params, enregistrer_regularisation=False):
             if attention:
                 resume['attention'] = ' '.join(attention)
             etiquette = f"{date_debut.isoformat()}_{date_fin.isoformat()}"
+            date_document = date_fin
 
         elif type_document == 'solde_tout_compte':
             date_sortie = _date(params.get('date_sortie'), 'date_sortie')
@@ -172,6 +177,7 @@ def produire_document(params, enregistrer_regularisation=False):
                       'impact_derniere_periode': _montant(calcul['impact_derniere_periode']),
                       'solde': _montant(calcul['solde'])}
             etiquette = date_sortie.isoformat()
+            date_document = date_sortie
 
         else:  # revision_loyer
             try:
@@ -194,6 +200,7 @@ def produire_document(params, enregistrer_regularisation=False):
                 'note': "Courrier seulement : la nouvelle tarification n'est pas enregistrée dans l'application.",
             }
             etiquette = date_application.isoformat()
+            date_document = date_application
 
     except (TarificationNotFoundError, InvalidPeriodError, ValueError) as erreur:
         raise ErreurDocument(str(erreur))
@@ -203,6 +210,7 @@ def produire_document(params, enregistrer_regularisation=False):
         'nom_fichier': f"{PREFIXES[type_document]} {porte} {etiquette}.pdf",
         'bail': bail,
         'resume': resume,
+        'date_document': date_document,
     }
 
 

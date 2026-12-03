@@ -120,7 +120,7 @@
             <div class="px-3 py-2 text-sm">
                 <p class="font-medium text-gray-900">{{ f.nom }}{% if f.reference %} <span class="font-normal text-gray-500">· n° {{ f.reference }}</span>{% endif %}</p>
                 <p class="text-xs text-gray-500">
-                    {{ f.immeuble.nom|default:"Bien non précisé" }} · {{ f.get_destination_display }}{% if f.cle_repartition %} ({{ f.cle_repartition.nom }}){% endif %}{% if f.type_charge_fiscale %} · {{ f.get_type_charge_fiscale_display }}{% endif %}
+                    {{ f.immeuble.nom|default:"Bien non précisé" }} · {{ f.get_destination_display }}{% if f.cle_repartition %} ({{ f.cle_repartition.nom }}){% endif %}{% if f.type_charge_fiscale %} · {{ f.get_type_charge_fiscale_display }}{% endif %}{% if f.type_archive %} · rangée dans « {{ f.get_type_archive_display }} »{% endif %}
                     · {{ f.nombre_factures }} facture{{ f.nombre_factures|pluralize }}{% if f.derniere_facture %}, dernière du {{ f.derniere_facture|date:"d/m/Y" }}{% endif %}
                 </p>
                 {% if f.notes %}<p class="text-xs text-gray-700 mt-0.5">{{ f.notes }}</p>{% endif %}

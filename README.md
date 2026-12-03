@@ -41,8 +41,11 @@ DJANGO_DEBUG=True python manage.py test core
 
 Claude (web, ordinateur, téléphone) peut consulter les biens et les baux, préparer
 quittances, régularisations et courriers de révision, et les ranger dans les
-archives du NAS (uniquement dans le dossier choisi pour chaque bien). Mode
-d'emploi : [docs/MCP.md](docs/MCP.md).
+archives du NAS (uniquement dans le dossier choisi pour chaque bien, classés par
+année puis par type : `2026/Énergie/`, `2026/Locataires/`…). Les anciens
+fichiers posés à plat se rangent une fois avec la commande
+`python manage.py ranger_archives` (aperçu par défaut, `--apply` pour ranger).
+Mode d'emploi : [docs/MCP.md](docs/MCP.md).
 
 ## ✨ Fonctionnalités Principales
 
