@@ -146,11 +146,14 @@ def produire_document(params, enregistrer_regularisation=False):
                 'sens': 'le locataire doit payer' if resultat['solde'] > 0 else 'à rembourser au locataire',
                 'enregistree_dans_l_historique': enregistrer_regularisation,
             }
+            attention = list(resultat.get('avertissements', []))
             modifie = getattr(generateur, 'solde_regle_modifie', None)
             if modifie:
-                resume['attention'] = (
+                attention.insert(0, (
                     f"Cette régularisation était marquée payée avec un solde de {_montant(modifie[0])} € ; "
-                    f"le nouveau solde est {_montant(modifie[1])} € : l'écart reste à régler (noté dans la fiche).")
+                    f"le nouveau solde est {_montant(modifie[1])} € : l'écart reste à régler (noté dans la fiche)."))
+            if attention:
+                resume['attention'] = ' '.join(attention)
             etiquette = f"{date_debut.isoformat()}_{date_fin.isoformat()}"
 
         elif type_document == 'solde_tout_compte':

@@ -111,7 +111,7 @@
             <div class="border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                     <p class="text-sm font-medium text-gray-900">{{ charge.annee }} - {{ charge.get_type_charge_display }}{% if charge.date_facture %} <span class="text-xs font-normal text-gray-500">(facture du {{ charge.date_facture|date:"d/m/Y" }})</span>{% endif %}</p>
-                    <p class="text-xs text-gray-500">{{ charge.libelle|default:"" }}
+                    <p class="text-xs text-gray-500">{% if charge.pk in ids_charges_copro %}<span class="text-violet-700">Relevé de copropriété</span> - {% endif %}{{ charge.libelle|default:"" }}
                         {% if charge.justificatif %}<a href="{{ charge.justificatif.url }}" target="_blank" rel="noopener" class="text-blue-600 hover:text-blue-800">Justificatif</a>{% endif %}
                     </p>
                 </div>

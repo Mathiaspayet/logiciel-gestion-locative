@@ -282,12 +282,13 @@ class RentabiliteCalculator:
     @staticmethod
     def get_charges_annuelles(immeuble, annee, exclure_types=None):
         """
-        Total des charges fiscales saisies pour une année.
+        Total des charges fiscales saisies pour une année (hors fonds de travaux de
+        copropriété, qui n'est pas une charge de l'année).
 
         exclure_types permet d'écarter les types déjà calculés depuis l'échéancier
         de crédit, pour ne pas les compter deux fois.
         """
-        charges = immeuble.charges_fiscales.filter(annee=annee)
+        charges = immeuble.charges_fiscales.filter(annee=annee).exclude(type_charge='FONDS_TRAVAUX')
         if exclure_types:
             charges = charges.exclude(type_charge__in=exclure_types)
         return charges.aggregate(total=Sum('montant'))['total'] or Decimal('0')
@@ -410,6 +411,8 @@ class FiscaliteCalculator:
     # Types de charges déjà couverts par l'échéancier de crédit : les compter en
     # plus des montants calculés reviendrait à les déduire deux fois.
     TYPES_COUVERTS_PAR_ECHEANCIER = ('INTERETS', 'ASSURANCE_EMPRUNT')
+    # Fonds de travaux de copropriété (loi Alur) : suivi à part, non déduit à son versement
+    TYPES_NON_DEDUITS = ('FONDS_TRAVAUX',)
 
     @staticmethod
     def generer_bilan_fiscal(immeuble, annee):
@@ -440,8 +443,11 @@ class FiscaliteCalculator:
 
         # Les autres charges, ventilées par type
         charges_par_type = {}
+        fonds_travaux = charges_saisies.filter(
+            type_charge__in=FiscaliteCalculator.TYPES_NON_DEDUITS
+        ).aggregate(total=Sum('montant'))['total'] or Decimal('0')
         for charge in charges_saisies.exclude(
-            type_charge__in=FiscaliteCalculator.TYPES_COUVERTS_PAR_ECHEANCIER
+            type_charge__in=FiscaliteCalculator.TYPES_COUVERTS_PAR_ECHEANCIER + FiscaliteCalculator.TYPES_NON_DEDUITS
         ):
             libelle = charge.get_type_charge_display()
             charges_par_type[libelle] = charges_par_type.get(libelle, Decimal('0')) + charge.montant
@@ -464,6 +470,8 @@ class FiscaliteCalculator:
                 'interets_emprunts': interets_emprunts,
                 'assurance_emprunt': assurance_emprunt,
                 'source_interets': source_interets,
+                # Versé au fonds de travaux de la copropriété : non compris dans les charges déductibles
+                'fonds_travaux_non_deduit': fonds_travaux,
             },
             'resultat': {
                 'total_charges': total_charges + interets_emprunts + assurance_emprunt,

@@ -26,8 +26,8 @@ from django.test import TestCase
 from core import eau
 from core.calculators import BailCalculator
 from core.models import (
-    Bail, BailTarification, CleRepartition, Consommation, CreditImmobilier, Depense, Immeuble, Local,
-    Occupant, Proprietaire, QuotePart,
+    Bail, BailTarification, ChargeFiscale, CleRepartition, Consommation, CreditImmobilier, Depense, Immeuble,
+    Local, Occupant, Proprietaire, QuotePart, ReleveCopropriete,
 )
 from core.patrimoine_calculators import CreditGenerator, RentabiliteCalculator
 
@@ -710,3 +710,127 @@ class AutresCalculsTests(ControleFixture):
             parts = sum((l['depenses'] for l in resultat['par_local']), D("0"))
             marge = D("0.005") * len(resultat['lignes']) * len(locaux)
             self.assertLessEqual(abs(parts - resultat['total_reparti']), marge)
+
+
+# --------------------------------------------------------------------------- copropriété
+
+class CoproprieteTests(ControleFixture):
+    """Relevés du syndic tirés au hasard (appels trimestriels ou quelconques, fonds de travaux, soldes
+    positifs ou négatifs, avec ou sans total locatif réel) : découpage, part locative des soldes,
+    aide 2044 et régularisation du locataire refaits indépendamment."""
+
+    def situation(self, h):
+        immeuble, locaux = creer_immeuble(h.choix(1, 1, 2))
+        if len(locaux) > 1:
+            cle = CleRepartition.objects.create(immeuble=immeuble, nom="Charges de copropriété")
+            for local in locaux:
+                QuotePart.objects.create(cle=cle, local=local, valeur=h.montant(1, 900))
+        appels, soldes = {}, {}
+        for exercice in (2024, 2025):
+            debut_ex, fin_ex = datetime.date(exercice, 1, 1), datetime.date(exercice, 12, 31)
+            if h.r.random() < 0.6:
+                periodes = [(datetime.date(exercice, m, 1), datetime.date(exercice, m, 1) + relativedelta(months=3) - UN_JOUR)
+                            for m in (1, 4, 7, 10)]
+            else:
+                periodes = []
+                for _ in range(h.r.randint(1, 3)):
+                    p_debut = h.jour(debut_ex, fin_ex)
+                    periodes.append((p_debut, h.jour(p_debut, fin_ex)))
+            appels[exercice] = []
+            for p_debut, p_fin in periodes:
+                montant = h.montant(20, 900)
+                fonds = h.choix(D("0"), (montant * D(h.r.randint(0, 10)) / 100).quantize(D("0.01")))
+                part = D(h.r.randint(0, int((montant - fonds) * 100))) / 100
+                nature = 'TRAVAUX' if h.r.random() < 0.15 else 'PROVISION'
+                appels[exercice].append(ReleveCopropriete.objects.create(
+                    immeuble=immeuble, nature=nature, date=h.jour(p_debut - datetime.timedelta(days=20), p_debut),
+                    date_debut=p_debut, date_fin=p_fin, montant=montant, part_locative=part, fonds_travaux=fonds))
+            if h.r.random() < 0.75:
+                total_parts = sum((r.part_locative for r in appels[exercice]), D("0"))
+                reel = h.choix(None, D(h.r.randint(0, int(total_parts * 130) + 100)) / 100)
+                soldes[exercice] = ReleveCopropriete.objects.create(
+                    immeuble=immeuble, nature='SOLDE',
+                    date=h.jour(datetime.date(exercice + 1, 1, 10), datetime.date(exercice + 1, 6, 30)),
+                    date_debut=debut_ex, date_fin=fin_ex, montant=h.montant(-400, 400), locatif_reel_exercice=reel)
+        return immeuble, locaux, appels, soldes
+
+    @staticmethod
+    def part_du_solde(solde, appels):
+        """Total locatif réel - parts des appels ; sans total réel : même proportion que les appels."""
+        parts = sum((fraction(r.part_locative) for r in appels), Fraction(0))
+        if solde.locatif_reel_exercice is not None:
+            return fraction(solde.locatif_reel_exercice) - parts
+        base = sum((fraction(r.montant) - fraction(r.fonds_travaux) for r in appels), Fraction(0))
+        return centimes(fraction(solde.montant) * parts / base) if base else D("0")
+
+    def test_copropriete_contre_le_calcul_independant(self):
+        h = self.h
+        for _ in range(max(ITERATIONS // 4, 5)):
+            immeuble, locaux, appels, soldes = self.situation(h)
+            contexte = f"appels {[(r.date_debut, r.montant, r.part_locative) for a in appels.values() for r in a]}"
+            # Un appel modifié depuis un objet resté en mémoire (liens inconnus) ne crée aucune fiche en double
+            if h.r.random() < 0.5:
+                perime = ReleveCopropriete.objects.get(pk=h.choix(*appels[2024], *appels[2025]).pk)
+                perime.depense_id = perime.charge_id = perime.charge_fonds_id = None
+                perime.part_locative = D(h.r.randint(0, int((perime.montant - perime.fonds_travaux) * 100))) / 100
+                perime.save()
+            appels = {e: [ReleveCopropriete.objects.get(pk=r.pk) for r in a] for e, a in appels.items()}
+            soldes = {e: ReleveCopropriete.objects.get(pk=r.pk) for e, r in soldes.items()}
+            releves = list(ReleveCopropriete.objects.filter(immeuble=immeuble))
+            self.assertEqual(Depense.objects.filter(immeuble=immeuble).count(),
+                             len([r for r in releves if r.depense_id]), contexte)
+            # 1. Chaque relevé = dépense locative + charge non récupérable + fonds de travaux, au centime
+            for releve in releves:
+                morceaux = [f.montant for f in (releve.depense, releve.charge, releve.charge_fonds) if f]
+                self.assertEqual(sum(morceaux, D("0")), releve.montant, contexte)
+                self.assertEqual(releve.charge_fonds.montant if releve.charge_fonds else D("0"), releve.fonds_travaux)
+            # 2. Part locative des soldes ; un exercice soldé avec son total réel répartit exactement ce total
+            for exercice, solde in soldes.items():
+                attendu = self.part_du_solde(solde, appels[exercice])
+                self.assertEqual(solde.part_locative, attendu, contexte)
+                if solde.locatif_reel_exercice is not None:
+                    reparti = sum((r.depense.montant for r in [*appels[exercice], solde] if r.depense_id), D("0"))
+                    self.assertEqual(reparti, solde.locatif_reel_exercice, contexte)
+            # 3. Non récupérable de l'exercice (charges de l'année fiscale) = total - locatif - fonds
+            for exercice in (2024, 2025):
+                lignes = appels[exercice] + ([soldes[exercice]] if exercice in soldes else [])
+                attendu = sum((fraction(r.montant) - fraction(r.fonds_travaux) for r in lignes), Fraction(0))
+                attendu -= sum((fraction(r.part_locative) for r in lignes[:len(appels[exercice])]), Fraction(0))
+                if exercice in soldes:
+                    attendu -= fraction(self.part_du_solde(soldes[exercice], appels[exercice]))
+                obtenu = sum((c.montant for c in ChargeFiscale.objects.filter(
+                    immeuble=immeuble, annee=exercice, type_charge='FRAIS_COPROPRIETE')), D("0"))
+                self.assertEqual(obtenu, D(attendu.numerator) / attendu.denominator, contexte)
+            # 4. Aide 2044, année par année (années de PAIEMENT)
+            from core import copropriete
+            tous = [r for a in appels.values() for r in a] + list(soldes.values())
+            for annee in (2024, 2025, 2026):
+                payes = [r for r in tous if r.date.year == annee]
+                l229 = sum((r.montant - r.fonds_travaux for r in payes
+                            if r.nature != 'SOLDE' or r.montant > 0), D("0"))
+                l230 = None
+                for exercice, solde in soldes.items():
+                    if solde.date.year != annee:
+                        continue
+                    locatif = (solde.locatif_reel_exercice if solde.locatif_reel_exercice is not None else
+                               sum((r.part_locative for r in appels[exercice]), D("0"))
+                               + self.part_du_solde(solde, appels[exercice]))
+                    l230 = (l230 or D("0")) + locatif + max(-solde.montant, D("0"))
+                aide = copropriete.aide_2044(immeuble, annee)
+                self.assertEqual(aide['ligne_229'], l229, f"{annee} {contexte}")
+                self.assertEqual(aide['ligne_230'], l230, f"{annee} {contexte}")
+                self.assertEqual(aide['fonds_travaux'], sum((r.fonds_travaux for r in payes), D("0")))
+            # 5. Régularisation du locataire, refaite jour par jour avec les dépenses créées
+            debut = h.jour(datetime.date(2023, 6, 1), datetime.date(2025, 6, 30))
+            bail = creer_bail(h, locaux[0], debut, h.choix(None, h.jour(debut + datetime.timedelta(days=30),
+                                                                         datetime.date(2026, 12, 31))))
+            depenses = list(Depense.objects.filter(immeuble=immeuble).select_related('cle_repartition'))
+            for r_debut, r_fin in ((datetime.date(2024, 1, 1), datetime.date(2024, 12, 31)),
+                                   (datetime.date(2025, 1, 1), datetime.date(2025, 12, 31)),
+                                   (datetime.date(2024, 7, 1), datetime.date(2025, 6, 30))):
+                if not presence(bail, r_debut, r_fin):
+                    continue
+                attendu = RegularisationTests.attendu(None, bail, depenses, r_debut, r_fin)
+                obtenu = regulariser(bail, r_debut, r_fin)
+                for cle, valeur in attendu.items():
+                    self.assertEqual(obtenu[cle], valeur, f"{cle} régularisation {r_debut} - {r_fin} : {contexte}")

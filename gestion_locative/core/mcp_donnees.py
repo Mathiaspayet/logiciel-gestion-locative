@@ -23,6 +23,7 @@ from decimal import Decimal
 from typing import Callable, Optional
 
 from django import forms as django_forms
+from django.db import models as django_models
 from django.db import transaction
 from django.db.models.deletion import Collector
 from django.forms.models import model_to_dict, modelform_factory
@@ -158,6 +159,16 @@ TYPES = {
         "point trimestriel au comptable (trimestre de date_facture ; annee = année fiscale, par défaut "
         "celle de la facture).",
         parent='immeuble', exclus=('justificatif',)),
+    'releve_copropriete': TypeDeFiche(
+        m.ReleveCopropriete, f.ReleveCoproprieteForm, "Relevé de copropriété (syndic)",
+        "Ligne du compte du syndic : appel de provisions, appel de travaux ou solde d'exercice. Découpée "
+        "automatiquement en dépense à répartir (part_locative), charge « fonds de travaux » et charge de "
+        "copropriété non récupérable (le reste) ; ces fiches se modifient ici, pas directement. Solde : "
+        "montant négatif s'il est en faveur du propriétaire, locatif_reel_exercice = total locatif du "
+        "décompte annuel. (Avec une pièce reçue : classer_releve_copropriete.)",
+        parent='immeuble', exclus=('justificatif',), arguments=_args_depense,
+        complement=lambda r: {"non_recuperable": str(r.non_locatif), "depense": r.depense_id,
+                              "charge_fiscale": r.charge_id, "charge_fonds_travaux": r.charge_fonds_id}),
     'amortissement': TypeDeFiche(
         m.Amortissement, f.AmortissementForm, "Amortissement (LMNP)",
         "Bien ou travaux amortis sur plusieurs années.", parent='immeuble'),
@@ -286,6 +297,21 @@ def _erreurs(formulaire):
     return " ; ".join(morceaux)
 
 
+def _tenue_par_un_releve(objet):
+    """Refuse de toucher une dépense ou une charge créée par un relevé de copropriété."""
+    if isinstance(objet, m.Depense):
+        releve = m.ReleveCopropriete.objects.filter(depense=objet).first()
+    elif isinstance(objet, m.ChargeFiscale):
+        releve = m.ReleveCopropriete.objects.filter(
+            django_models.Q(charge=objet) | django_models.Q(charge_fonds=objet)).first()
+    else:
+        return
+    if releve:
+        raise ErreurDonnees(
+            f"Cette fiche est tenue à jour par le relevé de copropriété n° {releve.pk} "
+            f"({releve.description}) : modifier ou supprimer ce relevé (type releve_copropriete).")
+
+
 def enregistrer(nom, valeurs, identifiant=None):
     """Crée (sans identifiant) ou modifie une fiche ; seuls les champs donnés changent.
 
@@ -302,6 +328,7 @@ def enregistrer(nom, valeurs, identifiant=None):
         instance = definition.modele.objects.filter(pk=identifiant).first()
         if instance is None:
             raise ErreurDonnees(f"{definition.libelle} n° {identifiant} introuvable.")
+        _tenue_par_un_releve(instance)
         if definition.parent and definition.parent in valeurs:
             actuel = getattr(instance, f"{definition.parent}_id")
             if valeurs[definition.parent] not in (actuel, str(actuel)):
@@ -360,6 +387,7 @@ def supprimer(nom, identifiant, confirmer=False):
     objet = definition.modele.objects.filter(pk=identifiant).first()
     if objet is None:
         raise ErreurDonnees(f"{definition.libelle} n° {identifiant} introuvable.")
+    _tenue_par_un_releve(objet)
     consequences = _consequences(objet)
     if not confirmer:
         return {"supprime": False, "fiche": fiche(nom, objet), "supprimerait_aussi": consequences,

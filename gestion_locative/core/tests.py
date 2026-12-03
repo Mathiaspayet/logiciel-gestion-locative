@@ -23,7 +23,7 @@ from core.models import (
     Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
     CleRepartition, QuotePart, Depense, Consommation, Regularisation,
     CreditImmobilier, ChargeFiscale, VacanceLocative, EstimationValeur, Amortissement,
-    DocumentGenere,
+    DocumentGenere, ReleveCopropriete,
 )
 from core.calculators import BailCalculator
 from core.exceptions import InvalidPeriodError, TarificationNotFoundError
@@ -1499,6 +1499,209 @@ class ChargesNonRecuperablesTests(ConnecteFixture):
         self.assertEqual(avec_piece.date_facture, date(2024, 3, 1))
 
 
+class CoproprieteTests(ConnecteFixture):
+    """Bien en copropriété (un seul local) : relevés du syndic découpés en part locative, fonds de
+    travaux et part non récupérable ; solde d'exercice ; aide 2044. Montants calculés À LA MAIN.
+
+    Exercice 2025 : 4 appels trimestriels de 259,88 € dont 143,06 € de locatif et 11,86 € de fonds
+    de travaux ; solde reçu le 20/03/2026 : 35,40 € en faveur du propriétaire, total locatif réel
+    de l'exercice 540,00 €.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.bail = Bail.objects.create(local=self.local, date_debut=date(2025, 1, 1))
+        BailTarification.objects.create(bail=self.bail, date_debut=date(2025, 1, 1), loyer_hc=Decimal("500"),
+                                        charges=Decimal("40"))
+        self.appels = [self.appel(date(2025, mois, 5), date(2025, mois, 1), fin)
+                       for mois, fin in ((1, date(2025, 3, 31)), (4, date(2025, 6, 30)),
+                                         (7, date(2025, 9, 30)), (10, date(2025, 12, 31)))]
+
+    def appel(self, le, debut, fin, montant="259.88", locatif="143.06", fonds="11.86"):
+        return ReleveCopropriete.objects.create(
+            immeuble=self.immeuble, nature='PROVISION', date=le, date_debut=debut, date_fin=fin,
+            montant=Decimal(montant), part_locative=Decimal(locatif), fonds_travaux=Decimal(fonds))
+
+    def solde(self, locatif_reel="540.00", montant="-35.40"):
+        return ReleveCopropriete.objects.create(
+            immeuble=self.immeuble, nature='SOLDE', date=date(2026, 3, 20), date_debut=date(2025, 1, 1),
+            date_fin=date(2025, 12, 31), montant=Decimal(montant),
+            locatif_reel_exercice=Decimal(locatif_reel) if locatif_reel is not None else None)
+
+    def regulariser(self, debut='2025-01-01', fin='2025-12-31'):
+        from core.pdf_generator import PDFGenerator
+        g = PDFGenerator(self.bail)
+        g.generer_regularisation(debut, fin, False)
+        return g.resultat_regularisation
+
+    def test_decoupage_d_un_appel(self):
+        releve = self.appels[0]
+        releve.refresh_from_db()
+        # 259,88 = 143,06 (locatif) + 11,86 (fonds de travaux) + 104,96 (non récupérable)
+        self.assertEqual(releve.depense.montant, Decimal("143.06"))
+        self.assertEqual((releve.depense.date_debut, releve.depense.date_fin), (date(2025, 1, 1), date(2025, 3, 31)))
+        self.assertEqual(releve.charge.montant, Decimal("104.96"))
+        self.assertEqual((releve.charge.type_charge, releve.charge.annee), ('FRAIS_COPROPRIETE', 2025))
+        self.assertEqual(releve.charge_fonds.montant, Decimal("11.86"))
+        self.assertEqual(releve.charge_fonds.type_charge, 'FONDS_TRAVAUX')
+        # Un seul local : clé « Charges de copropriété » créée, 100 % pour lui
+        self.assertEqual(releve.depense.cle_repartition.nom, "Charges de copropriété")
+        self.assertEqual(list(releve.depense.cle_repartition.quote_parts.values_list('local_id', flat=True)),
+                         [self.local.pk])
+        self.assertEqual(CleRepartition.objects.filter(immeuble=self.immeuble).count(), 1)
+
+    def test_solde_d_exercice_et_regularisation_du_locataire(self):
+        solde = self.solde()
+        solde.refresh_from_db()
+        # Part locative du solde = 540,00 - 4 x 143,06 = 540,00 - 572,24 = -32,24
+        self.assertEqual(solde.part_locative, Decimal("-32.24"))
+        self.assertEqual(solde.depense.montant, Decimal("-32.24"))
+        # Non récupérable du solde = -35,40 - (-32,24) = -3,16 (exercice 2025)
+        self.assertEqual(solde.charge.montant, Decimal("-3.16"))
+        self.assertEqual(solde.charge.annee, 2025)
+        self.assertIsNone(solde.charge_fonds)
+        # Dépenses réparties de l'exercice = exactement le locatif réel du syndic
+        total = sum(d.montant for d in Depense.objects.filter(immeuble=self.immeuble))
+        self.assertEqual(total, Decimal("540.00"))
+        # Non récupérable 2025 : 4 x 104,96 - 3,16 = 416,68 ; fonds de travaux 4 x 11,86 = 47,44
+        frais = ChargeFiscale.objects.filter(immeuble=self.immeuble, annee=2025, type_charge='FRAIS_COPROPRIETE')
+        self.assertEqual(sum(c.montant for c in frais), Decimal("416.68"))
+        fonds = ChargeFiscale.objects.filter(immeuble=self.immeuble, type_charge='FONDS_TRAVAUX')
+        self.assertEqual(sum(c.montant for c in fonds), Decimal("47.44"))
+
+        # Locataire présent toute l'année : charges réelles 540,00 ; provisions 12 x 40 = 480 ; reste 60,00
+        r = self.regulariser()
+        self.assertEqual(r['total_reel'], Decimal("540.00"))
+        self.assertEqual(r['provisions'], Decimal("480.00"))
+        self.assertEqual(r['solde'], Decimal("60.00"))
+        self.assertEqual(r['avertissements'], [])
+        # Le solde est daté de mars 2026 mais concerne 2025 : rien dans la régularisation 2026
+        self.assertEqual(self.regulariser('2026-01-01', '2026-12-31')['total_reel'], Decimal("0.00"))
+
+    def test_regularisation_avant_le_solde_et_solde_estime(self):
+        # Sans solde : provisoire, signalé
+        r = self.regulariser()
+        self.assertEqual(r['total_reel'], Decimal("572.24"))  # 4 x 143,06
+        self.assertIn("provisoires", r['avertissements'][0])
+        # Solde sans total locatif réel : même proportion locative que les appels (hors fonds)
+        # -35,40 x 572,24 / (1039,52 - 47,44) = -20 257,296 / 992,08 = -20,419 -> -20,42
+        solde = self.solde(locatif_reel=None)
+        solde.refresh_from_db()
+        self.assertEqual(solde.part_locative, Decimal("-20.42"))
+        r = self.regulariser()
+        self.assertEqual(r['total_reel'], Decimal("551.82"))  # 572,24 - 20,42
+        self.assertEqual(len(r['avertissements']), 1)
+        self.assertIn("estimée", r['avertissements'][0])
+
+    def test_aide_a_la_declaration_2044(self):
+        from core import copropriete
+        self.solde()
+        aide = copropriete.aide_2044(self.immeuble, 2025)
+        # Ligne 229 (2025) : 4 x (259,88 - 11,86) = 4 x 248,02 = 992,08 ; pas de solde reçu en 2025
+        self.assertEqual(aide['ligne_229'], Decimal("992.08"))
+        self.assertIsNone(aide['ligne_230'])
+        self.assertEqual(aide['fonds_travaux'], Decimal("47.44"))
+        aide = copropriete.aide_2044(self.immeuble, 2026)
+        # 2026 : aucun appel ; solde en faveur du propriétaire, donc rien ligne 229
+        self.assertEqual(aide['ligne_229'], Decimal("0"))
+        # Ligne 230 (2026) : charges récupérables réelles 540,00 + excédent remboursé 35,40 = 575,40
+        self.assertEqual(aide['ligne_230'], Decimal("575.40"))
+        # Un solde à payer (complément de charges) compte ligne 229 de l'année où il est payé
+        ReleveCopropriete.objects.filter(nature='SOLDE').delete()
+        self.solde(montant="20.00", locatif_reel="580.00")
+        aide = copropriete.aide_2044(self.immeuble, 2026)
+        self.assertEqual(aide['ligne_229'], Decimal("20.00"))
+        self.assertEqual(aide['ligne_230'], Decimal("580.00"))  # pas d'excédent
+
+    def test_modification_et_suppression_resynchronisent(self):
+        solde = self.solde()
+        deuxieme = self.appels[1]
+        deuxieme.depense_id = deuxieme.charge_id = None  # objet resté en mémoire, liens inconnus
+        deuxieme.part_locative = Decimal("150.00")
+        deuxieme.save()
+        self.assertEqual(Depense.objects.count(), 5)    # 4 appels + le solde : aucune dépense en double
+        self.assertEqual(ChargeFiscale.objects.filter(type_charge='FRAIS_COPROPRIETE').count(), 5)
+        deuxieme.refresh_from_db()
+        solde.refresh_from_db()
+        self.assertEqual(deuxieme.depense.montant, Decimal("150.00"))
+        self.assertEqual(deuxieme.charge.montant, Decimal("98.02"))     # 259,88 - 11,86 - 150,00
+        self.assertEqual(solde.part_locative, Decimal("-39.18"))         # 540 - (3 x 143,06 + 150) = 540 - 579,18
+
+        premier = self.appels[0]
+        premier.refresh_from_db()
+        fiches = (premier.depense_id, premier.charge_id, premier.charge_fonds_id)
+        premier.delete()
+        self.assertFalse(Depense.objects.filter(pk=fiches[0]).exists())
+        self.assertFalse(ChargeFiscale.objects.filter(pk__in=fiches[1:]).exists())
+        solde.refresh_from_db()
+        # Reste les appels 2 à 4 : 540 - (150,00 + 2 x 143,06) = 540 - 436,12 = 103,88
+        self.assertEqual(solde.part_locative, Decimal("103.88"))
+
+    def test_controles_de_saisie(self):
+        def erreur(**valeurs):
+            donnees = dict(immeuble=self.immeuble, nature='PROVISION', date=date(2026, 1, 5),
+                           date_debut=date(2026, 1, 1), date_fin=date(2026, 3, 31), montant=Decimal("100"))
+            donnees.update(valeurs)
+            with self.assertRaises(ValidationError) as ctx:
+                ReleveCopropriete(**donnees).full_clean()
+            return set(ctx.exception.message_dict)
+
+        self.assertEqual(erreur(part_locative=Decimal("95"), fonds_travaux=Decimal("10")), {'part_locative'})
+        self.assertEqual(erreur(fonds_travaux=Decimal("120")), {'fonds_travaux'})
+        self.assertEqual(erreur(montant=Decimal("-5")), {'montant'})
+        self.assertEqual(erreur(date_fin=date(2025, 12, 31)), {'date_fin'})
+        self.solde()
+        self.assertEqual(erreur(nature='SOLDE', date_debut=date(2025, 1, 1), date_fin=date(2025, 12, 31)),
+                         {'date_debut'})                                  # un seul solde par exercice
+        self.assertEqual(erreur(nature='SOLDE', date_debut=date(2026, 1, 1), date_fin=date(2026, 12, 31),
+                                fonds_travaux=Decimal("5")), {'fonds_travaux'})
+
+    def test_bien_hors_comptable(self):
+        from core import comptable
+
+        def lignes():
+            return [l for l in comptable.contenu(2025, 1)['depenses_et_charges_sans_piece']
+                    if l['immeuble'] == self.immeuble.nom]
+
+        self.assertEqual(len(lignes()), 3)  # dépense locative + charge + fonds de travaux du 1er appel
+        self.proprietaire.suivi_comptable = False
+        self.proprietaire.save()
+        self.assertEqual(lignes(), [])
+
+    def test_ecrans(self):
+        base = f'/app/immeubles/{self.immeuble.pk}'
+        self.assertContains(self.client.get(f'{base}/copropriete/creer/'), 'Appel du syndic')
+        self.assertContains(self.client.get(f'{base}/copropriete/creer/?nature=SOLDE'), "Solde de l&#x27;exercice")
+        reponse = self.client.post(f'{base}/copropriete/creer/', {
+            'immeuble': self.immeuble.pk, 'nature': 'SOLDE', 'date': '2026-03-20', 'date_debut': '2025-01-01',
+            'date_fin': '2025-12-31', 'montant': '-35.40', 'part_locative': '999', 'locatif_reel_exercice': '540'})
+        self.assertEqual(reponse.status_code, 204, reponse.content.decode()[:2000])  # enregistré, modale fermée
+        solde = ReleveCopropriete.objects.get(nature='SOLDE')
+        self.assertEqual(solde.part_locative, Decimal("-32.24"))  # calculée, la saisie est ignorée
+
+        html = self.client.get(f'{base}/tab/charges/?annee=2026').content.decode()
+        self.assertIn('Copropriété 2026', html)
+        self.assertIn('575,40', html)                              # ligne 230
+        html = self.client.get(f'{base}/tab/charges/?annee=2025').content.decode()
+        self.assertIn('992,08', html)                              # ligne 229
+        self.assertIn('relevé de copropriété', html)
+
+        # Les fiches créées par un relevé se modifient par le relevé
+        self.assertContains(self.client.get(f'/app/depenses/{solde.depense_id}/modifier/'),
+                            'Modifier le relevé de copropriété')
+        self.assertContains(self.client.get(f'/app/charges-fiscales/{solde.charge_id}/modifier/'),
+                            'Modifier le relevé de copropriété')
+        reponse = self.client.post(f'/app/depenses/{solde.depense_id}/supprimer/')
+        self.assertFalse(ReleveCopropriete.objects.filter(pk=solde.pk).exists())
+
+        # Bien sans relevé : simple lien
+        autre = Immeuble.objects.create(proprietaire=self.proprietaire, nom="Autre", adresse="x", ville="y",
+                                        code_postal="1")
+        html = self.client.get(f'/app/immeubles/{autre.pk}/tab/charges/').content.decode()
+        self.assertIn('Bien en copropriété ?', html)
+        self.assertNotIn('Ligne 229', html)
+
+
 class CasDeReferenceTests(BaseFixture):
     """Montants attendus calculés À LA MAIN (calcul écrit en commentaire), pas recopiés du code.
 
@@ -2066,7 +2269,7 @@ class McpConnexionTests(McpFixture):
             "preparer_point_comptable", "noter_point_comptable",
             "lister_telechargements_chrome", "importer_telechargements_chrome", "preparer_depot_comptable",
             "decrire_donnees", "lister_objets", "enregistrer_objet", "supprimer_objet",
-            "lire_charges", "lire_eau",
+            "lire_charges", "lire_eau", "lire_copropriete", "classer_releve_copropriete",
         })
 
     def test_renouvellement_du_jeton(self):
@@ -2728,6 +2931,59 @@ RELEVE_CSV = (
     "03/11/2026;VIR MME MARTIN CLAIRE Loyer réglé;;650,00\r\n"
     "05/11/2026;PRLV EDF;87,30;\r\n"
 ).encode("cp1252")
+
+
+class CoproprieteMcpTests(FacturesFixture):
+    """Claude enregistre l'appel du syndic lu sur une pièce reçue, puis lit l'aide à la 2044."""
+
+    def test_classer_lire_et_proteger_les_fiches(self):
+        piece = self.piece_photo()
+        self.immeuble.dossier_archives = "Residence A/Factures"
+        self.immeuble.save()
+        lignes = [
+            {"nature": "provision", "date": "2026-01-05", "date_debut": "2026-01-01", "date_fin": "2026-03-31",
+             "montant": 259.88, "part_locative": 143.06, "fonds_travaux": 11.86},
+            {"nature": "solde", "date": "2026-01-05", "date_debut": "2025-01-01", "date_fin": "2025-12-31",
+             "montant": -35.40, "locatif_reel_exercice": 540.00, "part_locative": 999},
+        ]
+        # Une ligne invalide : rien n'est enregistré
+        erreur, message = self.outil(self.jeton, "classer_releve_copropriete", immeuble_id=self.immeuble.pk,
+                                     piece_id=piece.pk, lignes=[lignes[0], {**lignes[0], "fonds_travaux": 300}])
+        self.assertTrue(erreur)
+        self.assertIn("ligne 2", message)
+        self.assertFalse(ReleveCopropriete.objects.exists())
+
+        erreur, resultat = self.outil(self.jeton, "classer_releve_copropriete", immeuble_id=self.immeuble.pk,
+                                      piece_id=piece.pk, lignes=lignes, syndic="Syndic A")
+        self.assertFalse(erreur, resultat)
+        appel, solde = resultat["releves"]
+        self.assertEqual(appel["non_recuperable"], "104.96")       # 259,88 - 143,06 - 11,86
+        self.assertEqual(solde["part_locative"], "540.00")          # aucun appel de 2025 enregistré
+        self.assertEqual(solde["non_recuperable"], "-575.40")       # -35,40 - 540,00
+        piece.refresh_from_db()
+        self.assertEqual(piece.statut, "TRAITEE")
+        self.assertEqual(piece.montant, Decimal("224.48"))        # 259,88 - 35,40
+        self.assertEqual(ReleveCopropriete.objects.get(pk=appel["id"]).justificatif.name, piece.fichier.name)
+        self.assertTrue((self.archives / resultat["archive"]["chemin"]).exists())
+
+        erreur, lecture = self.outil(self.jeton, "lire_copropriete", immeuble_id=self.immeuble.pk, annee=2026)
+        self.assertFalse(erreur, lecture)
+        self.assertEqual(lecture["declaration_2044"]["ligne_229_provisions_payees"], "248.02")  # 259,88 - 11,86
+        self.assertEqual(lecture["declaration_2044"]["ligne_230_regularisation"], "575.40")     # 540 + 35,40
+        self.assertEqual(lecture["declaration_2044"]["fonds_travaux_verse"], "11.86")
+
+        # Les fiches créées se modifient par le relevé, pas directement
+        erreur, message = self.outil(self.jeton, "enregistrer_objet", type="depense", id=appel["depense_id"],
+                                     valeurs={"montant": "1"})
+        self.assertTrue(erreur)
+        self.assertIn("releve_copropriete", message)
+        erreur, message = self.outil(self.jeton, "supprimer_objet", type="charge_fiscale",
+                                     id=appel["charge_fiscale_id"], confirmer=True)
+        self.assertTrue(erreur)
+        erreur, modifie = self.outil(self.jeton, "enregistrer_objet", type="releve_copropriete", id=appel["id"],
+                                     valeurs={"part_locative": "150.00"})
+        self.assertFalse(erreur, modifie)
+        self.assertEqual(Depense.objects.get(pk=appel["depense_id"]).montant, Decimal("150.00"))
 
 
 class ReleveBancaireTests(FacturesFixture):
