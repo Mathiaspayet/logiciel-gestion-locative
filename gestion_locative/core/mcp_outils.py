@@ -298,6 +298,7 @@ def lire_immeuble(utilisateur, immeuble_id):
                 "id": c.pk, "banque": c.nom_banque, "capital": c.capital_emprunte,
                 "taux_pct": str(c.taux_interet), "duree_mois": c.duree_mois, "debut": c.date_debut,
                 "fin": c.date_fin, "en_cours": c.est_en_cours(aujourd_hui), "mensualite": c.mensualite,
+                "origine_mensualite": c.mensualite_et_origine()[1], "recalages": c.recalages.count(),
                 "capital_restant_du": c.capital_restant_du,
             }
             for c in immeuble.credits.all()
@@ -386,6 +387,7 @@ def lire_finances(utilisateur, immeuble_id, annee=None):
             "loyers_bruts_theoriques": bilan['revenus']['loyers_bruts'],
             "charges_deductibles": bilan['charges']['total_charges_deductibles'],
             "interets_emprunts": bilan['charges']['interets_emprunts'],
+            "source_interets": bilan['charges']['source_interets'],
             "assurance_emprunt": bilan['charges']['assurance_emprunt'],
             "resultat_foncier": bilan['resultat']['resultat_foncier'],
             "note": "Loyers théoriques (dus d'après les tarifications), pas les loyers encaissés.",
@@ -1791,7 +1793,8 @@ def decrire_donnees(utilisateur, type=None):
     "lister_objets", "Lister des fiches",
     "Fiches d'un type, avec leur identifiant et la valeur de chaque champ ; « filtres » = égalité sur des "
     "champs, ex. {\"immeuble\": 3} pour les clés de répartition d'un immeuble, {\"cle\": 5} pour les "
-    "quote-parts d'une clé, {\"credit\": 2, \"payee\": false} pour les échéances non payées.",
+    "quote-parts d'une clé, {\"credit\": 2, \"payee\": false} pour les échéances non payées, "
+    "{\"credit\": 2, \"date_echeance\": \"2026-12-10\"} pour une échéance précise.",
     {"type": {"type": "string", "enum": _types_de_fiches()}, "filtres": {"type": "object"}, "limite": ENTIER},
     requis=("type",), lecture_seule=True,
 )

@@ -17,23 +17,47 @@ from django.db.models import Sum, Q
 from django.utils import timezone
 
 
+class ErreurEcheancier(ValueError):
+    """L'échéancier ne peut pas être calculé (recalage impossible...) : message en français."""
+
+
+# Garde-fou : après un recalage, un crédit peut finir un peu après la durée
+# prévue, mais pas plus de 50 ans après.
+MOIS_EN_PLUS_MAX = 600
+
+
 class CreditGenerator:
     """Générateur d'échéancier pour les crédits immobiliers."""
 
     # Champs dont dépend l'échéancier : en modifier un impose de le recalculer.
     CHAMPS_ECHEANCIER = (
         'capital_emprunte', 'taux_interet', 'duree_mois',
-        'date_debut', 'type_credit', 'assurance_mensuelle',
+        'date_debut', 'type_credit', 'assurance_mensuelle', 'mensualite_imposee',
     )
 
     def __init__(self, credit):
         self.credit = credit
 
-    def generer_echeancier(self):
+    def generer_echeancier(self, recalages=None):
         """
         Calcule l'échéancier complet du crédit.
         Utilise Decimal pour éviter les erreurs d'arrondi sur 20+ ans.
         Retourne une liste de dictionnaires représentant chaque échéance.
+
+        Crédit amortissable (mensualité = mensualité imposée, sinon calculée) :
+        - jusqu'au premier recalage : intérêts = restant dû x taux / 12 (arrondi
+          au centime), capital = mensualité - intérêts ; la dernière échéance
+          (durée prévue) solde le capital ;
+        - à l'échéance d'un recalage (RecalageCredit) : ses intérêts et son
+          capital sont calculés de même, puis le restant dû est remplacé par
+          celui de la banque (clé « recalage » : restant dû calculé et écart) ;
+        - ensuite : même calcul, avec la mensualité du dernier recalage qui en
+          indique une ; le crédit s'arrête quand le restant dû arrive à 0
+          (dernière échéance ajustée), avant ou après la durée prévue.
+
+        recalages : liste d'objets (date, capital_restant_du_reel,
+        mensualite_hors_assurance) ; par défaut, les recalages du crédit en base.
+        Lève ErreurEcheancier si un recalage ne peut pas s'appliquer.
         """
         TWO_PLACES = Decimal('0.01')
         echeancier = []
@@ -63,35 +87,105 @@ class CreditGenerator:
                     'capital_restant_du': capital_restant.quantize(TWO_PLACES),
                 })
         else:
-            # Crédit amortissable classique
-            n = self.credit.duree_mois
+            echeancier = self._amortissable(capital, taux_mensuel, assurance.quantize(TWO_PLACES),
+                                            interets_du_mois, recalages)
+
+        return echeancier
+
+    def _amortissable(self, capital, taux_mensuel, assurance, interets_du_mois, recalages):
+        TWO_PLACES = Decimal('0.01')
+        credit = self.credit
+        n = credit.duree_mois
+        if credit.mensualite_imposee:
+            mensualite = Decimal(str(credit.mensualite_imposee))
+        else:
             if taux_mensuel == 0:
                 mensualite = capital / n
             else:
                 mensualite = capital * (taux_mensuel * (1 + taux_mensuel) ** n) / ((1 + taux_mensuel) ** n - 1)
             mensualite = mensualite.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-            capital_restant = capital
 
-            for i in range(1, self.credit.duree_mois + 1):
-                date_echeance = self.credit.date_debut + relativedelta(months=i)
-                interets = interets_du_mois(capital_restant)
-                capital_rembourse = mensualite - interets
-                # La dernière échéance (ou une échéance qui dépasserait le restant dû)
-                # solde exactement le capital : le total remboursé est le capital emprunté.
-                if i == self.credit.duree_mois or capital_rembourse > capital_restant:
+        if recalages is None:
+            recalages = list(credit.recalages.all()) if credit.pk else []
+        recalages = sorted(recalages, key=lambda r: r.date)
+        par_date = {r.date: r for r in recalages}
+        if len(par_date) != len(recalages):
+            raise ErreurEcheancier("Deux recalages ne peuvent pas avoir la même date.")
+        premier = recalages[0].date if recalages else None
+
+        echeancier = []
+        capital_restant = capital
+        appliques = 0
+        i = 0
+        while True:
+            i += 1
+            date_echeance = credit.date_debut + relativedelta(months=i)
+            recale = premier is not None and date_echeance >= premier
+            recalage = par_date.get(date_echeance)
+            if recalage is not None and recalage.mensualite_hors_assurance:
+                mensualite = Decimal(str(recalage.mensualite_hors_assurance))
+            interets = interets_du_mois(capital_restant)
+            capital_rembourse = mensualite - interets
+            if not recale:
+                # Calcul d'origine : la dernière échéance prévue (ou une échéance qui
+                # dépasserait le restant dû) solde exactement le capital.
+                if i == n or capital_rembourse > capital_restant:
                     capital_rembourse = capital_restant
-                capital_restant -= capital_rembourse
+            elif capital_rembourse >= capital_restant:
+                capital_rembourse = capital_restant  # dernière échéance, ajustée
+            capital_restant -= capital_rembourse
+            ligne = {
+                'numero_echeance': i,
+                'date_echeance': date_echeance,
+                'capital_rembourse': capital_rembourse.quantize(TWO_PLACES),
+                'interets': interets,
+                'assurance': assurance,
+            }
+            if recalage is not None:
+                reel = Decimal(str(recalage.capital_restant_du_reel))
+                ligne['recalage'] = {'capital_restant_du_calcule': capital_restant.quantize(TWO_PLACES),
+                                     'ecart': (reel - capital_restant).quantize(TWO_PLACES)}
+                capital_restant = reel
+                appliques += 1
+            ligne['capital_restant_du'] = capital_restant.quantize(TWO_PLACES)
+            echeancier.append(ligne)
 
-                echeancier.append({
-                    'numero_echeance': i,
-                    'date_echeance': date_echeance,
-                    'capital_rembourse': capital_rembourse.quantize(TWO_PLACES),
-                    'interets': interets,
-                    'assurance': assurance.quantize(TWO_PLACES),
-                    'capital_restant_du': capital_restant.quantize(TWO_PLACES),
-                })
-
+            reste_des_recalages = appliques < len(recalages)
+            if reste_des_recalages and date_echeance >= recalages[appliques].date:
+                # Le recalage attendu n'est tombé sur aucune échéance : on donne la plus proche.
+                voulue = recalages[appliques].date
+                precedente = credit.date_debut + relativedelta(months=i - 1)
+                voisine = precedente if i > 1 and (voulue - precedente) < (date_echeance - voulue) else date_echeance
+                raise ErreurEcheancier(
+                    f"Le {voulue:%d/%m/%Y} n'est pas une date d'échéance du crédit "
+                    f"(échéance la plus proche : {voisine:%d/%m/%Y}).")
+            fini = (i >= n and not recale) or (recale and capital_restant <= 0)
+            if fini:
+                if reste_des_recalages:
+                    prochain = recalages[appliques].date
+                    raise ErreurEcheancier(
+                        f"Le recalage du {prochain:%d/%m/%Y} tombe après la dernière échéance du crédit "
+                        f"({date_echeance:%d/%m/%Y}).")
+                break
+            if recale and recalage is None and not reste_des_recalages and capital_rembourse <= 0:
+                raise ErreurEcheancier(
+                    f"La mensualité de {mensualite} € ne couvre pas les intérêts ({interets} €) : "
+                    "le crédit ne serait jamais remboursé. Vérifier la mensualité.")
+            if i > n + MOIS_EN_PLUS_MAX:
+                raise ErreurEcheancier("Le crédit ne se termine pas : vérifier les recalages et la mensualité.")
         return echeancier
+
+    @staticmethod
+    def suppression_recalage_impossible(recalage):
+        """Message si l'échéancier ne tient plus sans ce recalage (ex. : un recalage
+        suivant tomberait après la fin du crédit), sinon None."""
+        credit = recalage.credit
+        autres = [r for r in credit.recalages.all() if r.pk != recalage.pk]
+        try:
+            CreditGenerator(credit).generer_echeancier(recalages=autres)
+        except ErreurEcheancier as erreur:
+            return f"sans ce recalage, l'échéancier ne tient plus : {erreur}"
+        return None
 
     @transaction.atomic
     def creer_echeances_en_base(self):
@@ -294,22 +388,32 @@ class RentabiliteCalculator:
         return charges.aggregate(total=Sum('montant'))['total'] or Decimal('0')
 
     @staticmethod
+    def interets_du_credit(credit, annee):
+        """Intérêts d'un crédit pour une année : ceux de l'attestation fiscale de la
+        banque s'ils ont été saisis (InteretsReelsCredit), sinon la somme des
+        intérêts des échéances de l'année.
+
+        Returns:
+            (montant, source) avec source 'attestation' ou 'echeancier'.
+        """
+        # Parcours en Python : profite d'un éventuel prefetch_related('credits__interets_reels').
+        for reel in credit.interets_reels.all():
+            if reel.annee == annee:
+                return reel.montant, 'attestation'
+        interets = credit.echeances.filter(
+            date_echeance__gte=date(annee, 1, 1),
+            date_echeance__lte=date(annee, 12, 31),
+        ).aggregate(total=Sum('interets'))['total'] or Decimal('0')
+        return interets, 'echeancier'
+
+    @staticmethod
     def get_interets_annuels(immeuble, annee):
         """
-        Total des intérêts payés sur une année pour tous les crédits (échéanciers).
+        Total des intérêts payés sur une année pour tous les crédits (attestation
+        fiscale de la banque si elle a été saisie, sinon échéancier).
         """
-        total_interets = Decimal('0')
-        date_debut = date(annee, 1, 1)
-        date_fin = date(annee, 12, 31)
-
-        for credit in immeuble.credits.all():
-            interets = credit.echeances.filter(
-                date_echeance__gte=date_debut,
-                date_echeance__lte=date_fin
-            ).aggregate(total=Sum('interets'))['total'] or Decimal('0')
-            total_interets += interets
-
-        return total_interets
+        return sum((RentabiliteCalculator.interets_du_credit(credit, annee)[0]
+                    for credit in immeuble.credits.all()), Decimal('0'))
 
     @staticmethod
     def get_assurance_emprunt_annuelle(immeuble, annee):
@@ -422,11 +526,15 @@ class FiscaliteCalculator:
 
         Les intérêts et l'assurance emprunteur sont pris depuis l'échéancier des
         crédits quand il existe ; à défaut seulement, depuis les charges saisies
-        à la main.
+        à la main. Pour un crédit dont les intérêts réels de l'année ont été
+        saisis (attestation fiscale de la banque), ce montant remplace les
+        intérêts calculés ; l'assurance reste celle de l'échéancier.
         """
         loyers_bruts = RentabiliteCalculator.get_loyers_annuels(immeuble, annee)
 
-        interets_echeancier = RentabiliteCalculator.get_interets_annuels(immeuble, annee)
+        interets_par_credit = [RentabiliteCalculator.interets_du_credit(credit, annee)
+                               for credit in immeuble.credits.all()]
+        interets_echeancier = sum((montant for montant, _source in interets_par_credit), Decimal('0'))
         assurance_echeancier = RentabiliteCalculator.get_assurance_emprunt_annuelle(immeuble, annee)
 
         charges_saisies = immeuble.charges_fiscales.filter(annee=annee)
@@ -439,7 +547,13 @@ class FiscaliteCalculator:
 
         interets_emprunts = interets_echeancier or interets_saisis
         assurance_emprunt = assurance_echeancier or assurance_saisie
-        source_interets = 'echeancier' if interets_echeancier else 'saisie_manuelle'
+        if not interets_echeancier:
+            source_interets = 'saisie_manuelle'
+        elif any(source == 'attestation' for _montant, source in interets_par_credit):
+            # Au moins un crédit compté d'après l'attestation fiscale de la banque.
+            source_interets = 'attestation'
+        else:
+            source_interets = 'echeancier'
 
         # Les autres charges, ventilées par type
         charges_par_type = {}

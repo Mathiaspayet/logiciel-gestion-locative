@@ -7,6 +7,7 @@ from core.models import (
     Depense, CleRepartition, QuotePart, EstimationValeur,
     CreditImmobilier, Consommation, Regularisation, Ajustement,
     ChargeFiscale, Amortissement, VacanceLocative, Reglages, ReleveCopropriete,
+    RecalageCredit, InteretsReelsCredit,
 )
 
 # Classes CSS communes
@@ -302,19 +303,46 @@ class CreditImmobilierForm(forms.ModelForm):
         fields = [
             'immeuble', 'nom_banque', 'numero_pret', 'capital_emprunte',
             'taux_interet', 'duree_mois', 'date_debut', 'type_credit',
-            'assurance_mensuelle',
+            'assurance_mensuelle', 'mensualite_imposee',
         ]
         widgets = {
             'capital_emprunte': forms.NumberInput(attrs={'step': '0.01'}),
             'taux_interet': forms.NumberInput(attrs={'step': '0.001'}),
             'date_debut': forms.DateInput(attrs={'type': 'date'}),
             'assurance_mensuelle': forms.NumberInput(attrs={'step': '0.01'}),
+            'mensualite_imposee': forms.NumberInput(attrs={'step': '0.01'}),
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['numero_pret'].required = False
         self.fields['assurance_mensuelle'].required = False
+
+
+@_apply_css
+class RecalageCreditForm(forms.ModelForm):
+    """Chiffres réels de la banque à une échéance (l'échéancier est recalculé ensuite)."""
+    class Meta:
+        model = RecalageCredit
+        fields = ['credit', 'date', 'capital_restant_du_reel', 'mensualite_hors_assurance', 'source']
+        widgets = {
+            'date': forms.DateInput(attrs={'type': 'date'}),
+            'capital_restant_du_reel': forms.NumberInput(attrs={'step': '0.01'}),
+            'mensualite_hors_assurance': forms.NumberInput(attrs={'step': '0.01'}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        _dates_au_format_iso(self)
+
+
+@_apply_css
+class InteretsReelsCreditForm(forms.ModelForm):
+    """Intérêts d'une année d'après l'attestation fiscale de la banque."""
+    class Meta:
+        model = InteretsReelsCredit
+        fields = ['credit', 'annee', 'montant', 'source']
+        widgets = {'montant': forms.NumberInput(attrs={'step': '0.01'})}
 
 
 # ─── Depense (CRUD complet) ─────────────────────────────────────────────────

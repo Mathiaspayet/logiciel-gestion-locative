@@ -63,6 +63,14 @@ urlpatterns = [
     path('credits/<int:pk>/echeances/payer-passees/', views_app.credit_payer_echeances_passees_view, name='app_credit_payer_passees'),
     path('echeances/<int:pk>/basculer/', views_app.echeance_basculer_view, name='app_echeance_basculer'),
     path('credits/<int:pk>/supprimer/', views_app.credit_delete_view, name='app_credit_delete'),
+    path('credits/<int:credit_pk>/recalages/creer/', views_app.recalage_create_view, name='app_recalage_create'),
+    path('recalages/<int:pk>/modifier/', views_app.recalage_edit_view, name='app_recalage_edit'),
+    path('recalages/<int:pk>/supprimer/', views_app.recalage_delete_view, name='app_recalage_delete'),
+    path('credits/<int:credit_pk>/interets-reels/creer/', views_app.interets_reels_create_view,
+         name='app_interets_reels_create'),
+    path('interets-reels/<int:pk>/modifier/', views_app.interets_reels_edit_view, name='app_interets_reels_edit'),
+    path('interets-reels/<int:pk>/supprimer/', views_app.interets_reels_delete_view,
+         name='app_interets_reels_delete'),
 
     # Depenses - CRUD
     path('immeubles/<int:immeuble_pk>/depenses/creer/', views_app.depense_create_view, name='app_depense_create'),

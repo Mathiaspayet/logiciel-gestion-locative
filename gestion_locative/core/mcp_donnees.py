@@ -52,6 +52,12 @@ class TypeDeFiche:
     apres: Optional[Callable] = None
     # Informations en plus dans les fiches listées (champs calculés, en lecture seule).
     complement: Optional[Callable] = None
+    # Avant une suppression : objet -> message (suppression refusée) ou None.
+    verification_suppression: Optional[Callable] = None
+    # Après une suppression, dans la même transaction : objet -> texte ou None.
+    apres_suppression: Optional[Callable] = None
+    # Champs en lecture seule utilisables en plus comme filtres de lister().
+    filtres: tuple = ()
 
 
 def _immeuble_de(objet_ou_id, modele=m.Immeuble):
@@ -86,6 +92,49 @@ def _apres_credit(credit, formulaire, cree):
         nombre = CreditGenerator(credit).creer_echeances_en_base()
         return f"Échéancier recalculé ({nombre} échéances ; celles marquées payées sont conservées)."
     return None
+
+
+def _recalculer_echeancier(credit):
+    """Recalcule l'échéancier d'un crédit (échéances payées conservées) ; une
+    impossibilité annule tout (ErreurDonnees, dans la transaction)."""
+    from .patrimoine_calculators import CreditGenerator, ErreurEcheancier
+
+    try:
+        nombre = CreditGenerator(credit).creer_echeances_en_base()
+    except ErreurEcheancier as erreur:
+        raise ErreurDonnees(f"Rien n'a été enregistré. {erreur}")
+    return f"Échéancier du crédit recalculé ({nombre} échéances ; celles marquées payées sont conservées)."
+
+
+def _verifier_suppression_recalage(recalage):
+    from .patrimoine_calculators import CreditGenerator
+    impossible = CreditGenerator.suppression_recalage_impossible(recalage)
+    return f"Suppression impossible : {impossible}" if impossible else None
+
+
+def _complement_recalage(recalage):
+    """Restant dû calculé par l'application à cette échéance, juste avant d'être
+    remplacé par celui de la banque, et l'écart (banque - calcul)."""
+    from .patrimoine_calculators import CreditGenerator, ErreurEcheancier
+
+    try:
+        lignes = CreditGenerator(recalage.credit).generer_echeancier()
+    except ErreurEcheancier:
+        return {}
+    for ligne in lignes:
+        if ligne['date_echeance'] == recalage.date and 'recalage' in ligne:
+            return {"capital_restant_du_calcule": str(ligne['recalage']['capital_restant_du_calcule']),
+                    "ecart": str(ligne['recalage']['ecart'])}
+    return {}
+
+
+def _complement_credit(credit):
+    mensualite, origine = credit.mensualite_et_origine()
+    calculee = credit.mensualite_calculee if credit.type_credit == 'AMORTISSABLE' else None
+    return {"mensualite_calculee": f"{Decimal(calculee):.2f}" if calculee is not None else None,
+            "mensualite_en_vigueur_hors_assurance": f"{Decimal(mensualite):.2f}", "origine_mensualite": origine,
+            "date_fin": credit.date_fin.isoformat(), "date_fin_prevue": credit.date_fin_prevue.isoformat(),
+            "recalages": credit.recalages.count()}
 
 
 TYPES = {
@@ -138,17 +187,44 @@ TYPES = {
         "(Pour la calculer : preparer_document type regularisation.)", parent='bail'),
     'credit': TypeDeFiche(
         m.CreditImmobilier, f.CreditImmobilierForm, "Crédit immobilier",
-        "Prêt d'un immeuble ; son échéancier est recalculé quand ses conditions changent.",
-        parent='immeuble', apres=_apres_credit),
+        "Prêt d'un immeuble ; son échéancier est recalculé quand ses conditions changent. "
+        "mensualite_imposee (facultatif, amortissable) : mensualité hors assurance exacte de la banque, "
+        "utilisée dès la 1re échéance à la place de la mensualité calculée. Pour caler l'échéancier sur "
+        "les chiffres réels de la banque : recalage_credit ; intérêts d'une année d'après l'attestation "
+        "fiscale : interets_reels_credit.",
+        parent='immeuble', apres=_apres_credit, complement=_complement_credit),
     'echeance_credit': TypeDeFiche(
         m.EcheanceCredit, modelform_factory(m.EcheanceCredit, fields=['payee', 'date_paiement']),
         "Échéance de crédit",
-        "Ligne de l'échéancier (calculée) : seuls « payee » et « date_paiement » se modifient.",
-        parent='credit', creation=False, suppression=False,
+        "Ligne de l'échéancier (calculée) : seuls « payee » et « date_paiement » se modifient. "
+        "interets + capital_rembourse = mensualité hors assurance (sauf dernière échéance, ajustée).",
+        parent='credit', creation=False, suppression=False, filtres=('numero_echeance', 'date_echeance'),
         complement=lambda e: {"credit": e.credit_id, "numero_echeance": e.numero_echeance,
                               "date_echeance": e.date_echeance.isoformat(),
+                              "interets": str(e.interets),
+                              "capital_rembourse": str(e.capital_rembourse),
+                              "assurance": str(e.assurance),
                               "mensualite_totale": str(e.mensualite_totale),
                               "capital_restant_du": str(e.capital_restant_du)}),
+    'recalage_credit': TypeDeFiche(
+        m.RecalageCredit, f.RecalageCreditForm, "Recalage de crédit (chiffres réels de la banque)",
+        "À une échéance (date EXACTE d'une échéance du crédit), le capital restant dû calculé est remplacé "
+        "par celui de la banque (capital_restant_du_reel, après cette échéance) ; mensualite_hors_assurance "
+        "(facultatif) : mensualité de la banque à partir de cette échéance. Ensuite : intérêts = restant dû x "
+        "taux / 12 arrondi au centime, capital = mensualité - intérêts, jusqu'à un restant dû nul (dernière "
+        "échéance ajustée). Crédit amortissable seulement. L'échéancier est recalculé à chaque création, "
+        "modification ou suppression (échéances payées conservées). En plus : capital_restant_du_calcule "
+        "et ecart (banque - calcul) à cette échéance.",
+        parent='credit', apres=lambda r, formulaire, cree: _recalculer_echeancier(r.credit),
+        complement=_complement_recalage,
+        verification_suppression=_verifier_suppression_recalage,
+        apres_suppression=lambda r: _recalculer_echeancier(r.credit)),
+    'interets_reels_credit': TypeDeFiche(
+        m.InteretsReelsCredit, f.InteretsReelsCreditForm, "Intérêts réels d'une année (attestation fiscale)",
+        "Intérêts d'emprunt d'une année d'après l'attestation fiscale de la banque (hors assurance) : ils "
+        "remplacent, pour ce crédit et cette année, les intérêts calculés par l'échéancier dans le bilan "
+        "fiscal (l'assurance reste calculée). Une seule fiche par crédit et par année.",
+        parent='credit'),
     'estimation': TypeDeFiche(
         m.EstimationValeur, f.EstimationValeurForm, "Estimation de valeur",
         "Valeur estimée d'un immeuble à une date.", parent='immeuble'),
@@ -267,7 +343,7 @@ def fiche(nom, objet):
 def lister(nom, filtres=None, limite=100):
     definition = _type(nom)
     filtres = filtres or {}
-    autorises = set(_formulaire(definition, definition.modele()).fields) | {'id'}
+    autorises = set(_formulaire(definition, definition.modele()).fields) | {'id'} | set(definition.filtres)
     if definition.parent:
         autorises.add(definition.parent)
     inconnus = set(filtres) - autorises
@@ -388,6 +464,10 @@ def supprimer(nom, identifiant, confirmer=False):
     if objet is None:
         raise ErreurDonnees(f"{definition.libelle} n° {identifiant} introuvable.")
     _tenue_par_un_releve(objet)
+    if definition.verification_suppression:
+        impossible = definition.verification_suppression(objet)
+        if impossible:
+            raise ErreurDonnees(f"Rien n'a été supprimé. {impossible}")
     consequences = _consequences(objet)
     if not confirmer:
         return {"supprime": False, "fiche": fiche(nom, objet), "supprimerait_aussi": consequences,
@@ -395,8 +475,11 @@ def supprimer(nom, identifiant, confirmer=False):
                            "recommencer avec confirmer=true."}
     resume = fiche(nom, objet)
     fichier = _fichiers_a_effacer(objet)
+    remarque = None
     with transaction.atomic():
         objet.delete()
+        if definition.apres_suppression:
+            remarque = definition.apres_suppression(objet)
     if fichier:
         fichier.storage.delete(fichier.name)
-    return {"supprime": True, "fiche": resume, "supprime_aussi": consequences}
+    return {"supprime": True, "fiche": resume, "supprime_aussi": consequences, "remarque": remarque}

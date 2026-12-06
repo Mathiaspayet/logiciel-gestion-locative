@@ -27,9 +27,11 @@ from core import eau
 from core.calculators import BailCalculator
 from core.models import (
     Bail, BailTarification, ChargeFiscale, CleRepartition, Consommation, CreditImmobilier, Depense, Immeuble,
-    Local, Occupant, Proprietaire, QuotePart, ReleveCopropriete,
+    InteretsReelsCredit, Local, Occupant, Proprietaire, QuotePart, RecalageCredit, ReleveCopropriete,
 )
-from core.patrimoine_calculators import CreditGenerator, RentabiliteCalculator
+from core.patrimoine_calculators import (
+    CreditGenerator, ErreurEcheancier, FiscaliteCalculator, RentabiliteCalculator,
+)
 
 ITERATIONS = int(os.environ.get('CONTROLE_ITERATIONS', '40'))
 GRAINE = int(os.environ.get('CONTROLE_GRAINE', '20261202'))
@@ -542,6 +544,177 @@ class CreditTests(ControleFixture):
                 attendu = passees[-1]['capital_restant_du'] if passees else credit.capital_emprunte
                 self.assertEqual(credit.get_capital_restant_du_at(jour), attendu, f"{contexte}, au {jour}")
             credit.delete()
+
+
+# --------------------------------------------------------------------------- recalages de crédit
+
+def echeancier_attendu(credit, mensualite, recalages):
+    """Échéancier d'un crédit amortissable refait d'après les règles écrites, en
+    fractions exactes, en deux temps :
+    1) le contrat, jusqu'au premier recalage (exclu) : intérêts = restant x taux /
+       1200 arrondi au centime, capital = mensualité - intérêts ; la dernière
+       échéance du contrat (ou une échéance qui dépasserait le restant) solde le
+       capital ;
+    2) à partir du premier recalage : même calcul, la mensualité du recalage (s'il
+       en donne une) remplace la précédente dès son échéance ; à l'échéance d'un
+       recalage, le restant devient celui de la banque ; une échéance qui dépasse
+       le restant est ramenée au restant et le crédit s'arrête au restant nul.
+
+    recalages : {date: (restant réel, mensualité ou None)}.
+    Returns:
+        (lignes, refus) ; ligne = (date, intérêts, capital, restant, écart ou None,
+        mensualité appliquée) ; refus = raison si l'application doit refuser.
+    """
+    t = fraction(credit.taux_interet) / 1200
+    n = credit.duree_mois
+    a_appliquer = sorted(recalages)
+    restant = fraction(credit.capital_emprunte)
+    m = fraction(mensualite)
+    lignes = []
+
+    def jour_de(k):
+        return credit.date_debut + relativedelta(months=k)
+
+    k = 0
+    while not a_appliquer or jour_de(k + 1) < a_appliquer[0]:
+        k += 1
+        interets = fraction(centimes(restant * t))
+        capital = restant if (k == n or m - interets > restant) else m - interets
+        restant -= capital
+        lignes.append((jour_de(k), interets, capital, restant, None, m))
+        if k == n:
+            return lignes, ("recalage après la fin du crédit" if a_appliquer else None)
+    while True:
+        k += 1
+        jour = jour_de(k)
+        if a_appliquer and jour > a_appliquer[0]:
+            return lignes, "recalage hors des dates d'échéance"
+        recalage = recalages.get(jour)
+        if recalage and recalage[1]:
+            m = fraction(recalage[1])
+        interets = fraction(centimes(restant * t))
+        capital = min(m - interets, restant)
+        restant -= capital
+        ecart = None
+        if recalage:
+            ecart = fraction(recalage[0]) - restant
+            restant = fraction(recalage[0])
+            a_appliquer.pop(0)
+        lignes.append((jour, interets, capital, restant, ecart, m))
+        if restant <= 0:
+            return lignes, ("recalage après la fin du crédit" if a_appliquer else None)
+        if recalage is None and not a_appliquer and capital <= 0:
+            return lignes, "mensualité trop faible : jamais remboursé"
+        if k > n + 600:
+            return lignes, "crédit sans fin"
+
+
+class RecalageCreditControleTests(ControleFixture):
+
+    def test_recalages_contre_le_calcul_exact(self):
+        """Échéancier avec 0 à 3 recalages tirés au hasard (restant dû réel autour du calcul, parfois
+        nul ; mensualité parfois changée, parfois trop faible ; dates parfois hors échéance ou après la
+        fin ; mensualité imposée parfois) comparé au calcul exact ; puis règles toujours vraies :
+        capital remboursé - écarts = capital emprunté, échéances payées conservées, mensualité en
+        vigueur, intérêts réels d'une année repris tels quels par le bilan fiscal."""
+        h = self.h
+        immeuble, _ = creer_immeuble(1)
+        refus_vus = valides_vus = 0  # valides_vus : avec au moins un recalage
+        for _ in range(ITERATIONS):
+            capital = h.montant(5000, 400000)
+            taux = h.choix(D("0"), h.montant(0, 6), h.montant(0, 6))
+            n = h.r.randint(12, 300)
+            credit = CreditImmobilier(
+                immeuble=immeuble, nom_banque="Banque", capital_emprunte=capital, taux_interet=taux,
+                duree_mois=n, date_debut=h.jour(datetime.date(2010, 1, 1), datetime.date(2026, 12, 31)),
+                assurance_mensuelle=h.montant(0, 60))
+            if h.r.random() < 0.3:
+                # Mensualité de la banque, à quelques euros de la mensualité calculée
+                credit.mensualite_imposee = credit.mensualite_calculee + h.montant(0, 10) - 5
+                interets_1 = centimes(fraction(capital) * fraction(taux) / 1200)
+                if credit.mensualite_imposee <= interets_1:
+                    credit.mensualite_imposee = None
+            credit.save()
+            depart = credit.mensualite_imposee or credit.mensualite_calculee
+            contexte = (f"{capital} € à {taux} % sur {n} mois du {credit.date_debut}, mensualité {depart}")
+
+            # Sans recalage : le calcul exact du contrat
+            sans, refus = echeancier_attendu(credit, depart, {})
+            self.assertIsNone(refus)
+            CreditGenerator(credit).creer_echeances_en_base()
+            numeros = [e.numero_echeance for e in credit.echeances.all()]
+            payees = set(h.r.sample(numeros, h.r.randint(0, min(10, len(numeros)))))
+            credit.echeances.filter(numero_echeance__in=payees).update(payee=True)
+
+            # Recalages tirés au hasard
+            recalages = {}
+            for k in sorted(h.r.sample(range(1, n + 25), h.r.randint(0, 3))):
+                jour = credit.date_debut + relativedelta(months=k)
+                if h.r.random() < 0.07:
+                    jour += datetime.timedelta(days=h.r.randint(1, 27))  # pas une échéance
+                calcule = sans[min(k, n) - 1][3]
+                reel = 0 if h.r.random() < 0.05 else min(
+                    centimes(calcule * Fraction(h.r.randint(800, 1100), 1000)), capital)
+                mensualite = None
+                if h.r.random() < 0.5:
+                    interets = centimes(fraction(reel) * fraction(taux) / 1200)
+                    if h.r.random() < 0.05:
+                        mensualite = max(interets, D("1"))  # trop faible
+                    else:
+                        mensualite = interets + max(centimes(fraction(reel) / 200), D("1")) + h.montant(0, 1500)
+                recalages[jour] = (D(reel), mensualite)
+            attendu, refus = echeancier_attendu(credit, depart, recalages)
+            objets = [RecalageCredit(credit=credit, date=jour, capital_restant_du_reel=reel,
+                                     mensualite_hors_assurance=mensualite)
+                      for jour, (reel, mensualite) in recalages.items()]
+            contexte += f", recalages {recalages}"
+
+            if refus:
+                refus_vus += 1
+                with self.assertRaises(ErreurEcheancier, msg=f"{contexte} : attendu « {refus} »"):
+                    CreditGenerator(credit).generer_echeancier(recalages=objets)
+                credit.delete()
+                continue
+            valides_vus += 1 if recalages else 0
+            RecalageCredit.objects.bulk_create(objets)
+            CreditGenerator(credit).creer_echeances_en_base()
+            en_base = list(credit.echeances.order_by('numero_echeance'))
+            calcul = CreditGenerator(credit).generer_echeancier()
+            self.assertEqual(len(en_base), len(attendu), contexte)
+            for e, ligne, a in zip(en_base, calcul, attendu):
+                jour, interets, capital_rembourse, restant, ecart, _m = a
+                self.assertEqual((e.date_echeance, e.interets, e.capital_rembourse, e.capital_restant_du),
+                                 (jour, centimes(interets), centimes(capital_rembourse), centimes(restant)),
+                                 f"{contexte}, échéance n° {e.numero_echeance}")
+                self.assertEqual(ligne.get('recalage', {}).get('ecart'), None if ecart is None else centimes(ecart),
+                                 f"{contexte}, écart au {jour}")
+            # Tout est remboursé : capital remboursé - écarts des recalages = capital emprunté (exact)
+            ecarts = sum((a[4] for a in attendu if a[4] is not None), Fraction(0))
+            self.assertEqual(sum(fraction(e.capital_rembourse) for e in en_base) - ecarts, fraction(capital), contexte)
+            self.assertEqual(en_base[-1].capital_restant_du, 0, contexte)
+            self.assertEqual(credit.date_fin, en_base[-1].date_echeance, contexte)
+            # Échéances payées conservées (même numéro)
+            self.assertEqual({e.numero_echeance for e in en_base if e.payee},
+                             {num for num in payees if num <= len(en_base)}, contexte)
+            # Mensualité en vigueur = celle appliquée à l'échéance (quelques échéances au hasard)
+            for a in h.r.sample(attendu, min(4, len(attendu))):
+                self.assertEqual(credit.mensualite_en_vigueur(a[0]), centimes(a[5]), f"{contexte}, au {a[0]}")
+            # Intérêts d'une année : ceux de l'attestation s'ils sont saisis, sinon la somme exacte
+            annee = h.choix(*sorted({a[0].year for a in attendu}))
+            calcules = centimes(sum((a[1] for a in attendu if a[0].year == annee), Fraction(0)))
+            attestation = h.choix(None, h.montant(0, 20000))
+            if attestation is not None:
+                InteretsReelsCredit.objects.create(credit=credit, annee=annee, montant=attestation)
+            self.assertEqual(RentabiliteCalculator.get_interets_annuels(immeuble, annee),
+                             calcules if attestation is None else attestation, f"{contexte}, intérêts {annee}")
+            bilan = FiscaliteCalculator.generer_bilan_fiscal(immeuble, annee)
+            self.assertEqual(bilan['charges']['interets_emprunts'],
+                             calcules if attestation is None else attestation, contexte)
+            credit.delete()
+        # Le tirage couvre bien les deux issues (refus, et échéanciers recalés valides)
+        if ITERATIONS >= 40:
+            self.assertGreater(refus_vus, 0)
+            self.assertGreater(valides_vus, 0)
 
 
 # --------------------------------------------------------------------------- solde de tout compte

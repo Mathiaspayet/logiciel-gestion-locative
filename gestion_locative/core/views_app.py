@@ -26,6 +26,7 @@ from core.models import (
     Regularisation, EstimationValeur, CreditImmobilier, EcheanceCredit,
     CleRepartition, QuotePart, Depense, Consommation, Ajustement,
     ChargeFiscale, Amortissement, VacanceLocative, DocumentGenere, ReleveCopropriete,
+    RecalageCredit, InteretsReelsCredit,
 )
 from core.forms import (
     DepenseQuickForm, ImmeubleForm, LocalForm, BailForm,
@@ -34,13 +35,13 @@ from core.forms import (
     QuotePartForm, ConsommationForm, RegularisationForm, AjustementForm,
     ProprietaireForm, ChargeFiscaleForm, AmortissementForm, VacanceLocativeForm,
     MotDePasseForm,
-    ReleveCoproprieteForm,
+    ReleveCoproprieteForm, RecalageCreditForm, InteretsReelsCreditForm,
 )
 from core import charges as charges_immeuble
 from core.calculators import BailCalculator
 from core.patrimoine_calculators import (
     PatrimoineCalculator, RentabiliteCalculator, RatiosCalculator,
-    FiscaliteCalculator, CreditGenerator,
+    FiscaliteCalculator, CreditGenerator, ErreurEcheancier,
 )
 
 from core.views import generer_periodes_disponibles
@@ -512,7 +513,7 @@ def _modal_success(redirect_url=None):
 
 
 def _formulaire_modal(request, form_class, titre, action_url, *, instance=None,
-                      parent=None, initial=None, form_kwargs=None, redirection=None):
+                      parent=None, initial=None, form_kwargs=None, redirection=None, apres=None):
     """Affiche puis traite un formulaire de creation / modification dans la modale HTMX.
 
     Args:
@@ -523,6 +524,10 @@ def _formulaire_modal(request, form_class, titre, action_url, *, instance=None,
             limiter les listes deroulantes).
         redirection: fonction objet -> URL a ouvrir apres l'enregistrement
             (par defaut : rechargement de la page courante).
+        apres: fonction objet -> None appelee juste apres l'enregistrement, dans
+            la meme transaction (ex : recalculer l'echeancier d'un credit). Si elle
+            leve ValidationError, rien n'est enregistre et le message s'affiche
+            dans le formulaire.
     """
     initial = dict(initial or {})
     if parent and instance is None:
@@ -537,10 +542,17 @@ def _formulaire_modal(request, form_class, titre, action_url, *, instance=None,
         _parent_fixe(form, parent[0])
 
     if request.method == 'POST' and form.is_valid():
-        objet = form.save()
-        if 'justificatif' in form.changed_data:
-            _archiver_justificatif(request, objet)
-        return _modal_success(redirect_url=redirection(objet) if redirection else None)
+        try:
+            with transaction.atomic():
+                objet = form.save()
+                if apres:
+                    apres(objet)
+        except ValidationError as erreur:
+            form.add_error(None, erreur.messages)
+        else:
+            if 'justificatif' in form.changed_data:
+                _archiver_justificatif(request, objet)
+            return _modal_success(redirect_url=redirection(objet) if redirection else None)
     return _modal_form_response(request, form, titre, action_url)
 
 
@@ -556,7 +568,7 @@ def _archiver_justificatif(request, objet, montant=None):
 
 
 def _suppression_modal(request, objet, action_url, redirection=None, avertissement=None,
-                       avant_suppression=None):
+                       avant_suppression=None, verification=None, apres_suppression=None):
     """Confirmation puis suppression d'un objet (modale HTMX).
 
     Args:
@@ -564,17 +576,25 @@ def _suppression_modal(request, objet, action_url, redirection=None, avertisseme
             supprime en cascade avec l'objet).
         avant_suppression: fonction appelee juste avant la suppression
             (ex : effacer le fichier justificatif du disque).
+        verification: fonction objet -> message (suppression impossible, rien
+            n'est fait) ou None (suppression possible).
+        apres_suppression: fonction appelee juste apres la suppression, dans la
+            meme transaction (ex : recalculer l'echeancier d'un credit).
     """
-    if request.method == 'POST':
+    impossible = verification(objet) if verification else None
+    if request.method == 'POST' and not impossible:
         with transaction.atomic():
             if avant_suppression:
                 avant_suppression(objet)
             objet.delete()
+            if apres_suppression:
+                apres_suppression(objet)
         return _modal_success(redirect_url=redirection)
     return render(request, 'app/_modal_confirm_delete.html', {
         'object': objet,
         'delete_action': action_url,
         'avertissement': avertissement,
+        'impossible': impossible,
     })
 
 
@@ -1247,33 +1267,33 @@ def patrimoine_dashboard_view(request):
 def bilan_fiscal_view(request, pk):
     """Bilan fiscal d'un immeuble pour une annee donnee."""
     immeuble = get_object_or_404(
-        Immeuble.objects.prefetch_related('credits__echeances', 'charges_fiscales'),
+        Immeuble.objects.prefetch_related('credits__echeances', 'credits__interets_reels', 'charges_fiscales'),
         pk=pk,
     )
 
     annee = annee_demandee(request, timezone.localdate().year - 1)
     bilan = FiscaliteCalculator.generer_bilan_fiscal(immeuble, annee)
 
-    # Detail credits
-    date_debut = date(annee, 1, 1)
-    date_fin = date(annee, 12, 31)
+    # Detail credits (intérêts : attestation de la banque si saisie, sinon échéancier)
     credits_details = []
     for credit in immeuble.credits.all():
-        echeances_annee = credit.echeances.filter(
-            date_echeance__gte=date_debut, date_echeance__lte=date_fin,
-        )
-        interets = sum(float(e.interets) for e in echeances_annee)
-        assurance = sum(float(e.assurance) for e in echeances_annee)
+        echeances_annee = [e for e in credit.echeances.all() if e.date_echeance.year == annee]
+        interets, source = RentabiliteCalculator.interets_du_credit(credit, annee)
+        interets_calcules = sum((e.interets for e in echeances_annee), Decimal('0'))
+        assurance = sum((e.assurance for e in echeances_annee), Decimal('0'))
         credits_details.append({
+            'credit': credit,
             'banque': credit.nom_banque,
-            'nb_echeances': echeances_annee.count(),
+            'nb_echeances': len(echeances_annee),
             'interets': interets,
+            'source': source,
+            'interets_calcules': interets_calcules,
             'assurance': assurance,
             'total': interets + assurance,
         })
 
-    total_interets = sum(c['interets'] for c in credits_details)
-    total_assurance = sum(c['assurance'] for c in credits_details)
+    total_interets = sum((c['interets'] for c in credits_details), Decimal('0'))
+    total_assurance = sum((c['assurance'] for c in credits_details), Decimal('0'))
 
     # Charges manuelles
     charges_manuelles = immeuble.charges_fiscales.filter(annee=annee)
@@ -1304,6 +1324,7 @@ def bilan_fiscal_view(request, pk):
         'credits_details': credits_details,
         'total_interets': total_interets,
         'total_assurance': total_assurance,
+        'total_credits': total_interets + total_assurance,
         'charges_par_type': charges_par_type,
         'annees_disponibles': annees_disponibles,
     }
@@ -1471,10 +1492,35 @@ def vacance_delete_view(request, pk):
 
 @login_required
 def credit_detail_view(request, pk):
-    """Echeancier complet d'un credit, avec suivi des echeances payees."""
+    """Echeancier complet d'un credit, avec suivi des echeances payees, ses
+    recalages sur les chiffres de la banque et les interets reels par annee."""
     credit = get_object_or_404(CreditImmobilier.objects.select_related('immeuble'), pk=pk)
     echeances = list(credit.echeances.order_by('numero_echeance'))
     aujourd_hui = timezone.localdate()
+
+    # Ecart de chaque recalage : restant du calcule par l'application juste avant
+    # d'etre remplace par celui de la banque.
+    recalages = list(credit.recalages.all())
+    ecarts = {}
+    if recalages:
+        try:
+            ecarts = {ligne['date_echeance']: ligne['recalage']
+                      for ligne in CreditGenerator(credit).generer_echeancier() if 'recalage' in ligne}
+        except ErreurEcheancier as erreur:
+            messages.error(request, f"Recalages incoherents : {erreur}")
+    for recalage in recalages:
+        recalage.calcul = ecarts.get(recalage.date)
+
+    interets_par_annee = {}
+    for e in echeances:
+        annee = e.date_echeance.year
+        interets_par_annee[annee] = interets_par_annee.get(annee, Decimal('0')) + e.interets
+    interets_reels = list(credit.interets_reels.all())
+    for reel in interets_reels:
+        reel.calcules = interets_par_annee.get(reel.annee)
+        reel.ecart = reel.montant - reel.calcules if reel.calcules is not None else None
+
+    mensualite_ha, origine_mensualite = credit.mensualite_et_origine()
     return render(request, 'app/credits/detail.html', {
         'credit': credit,
         'immeuble': credit.immeuble,
@@ -1484,7 +1530,95 @@ def credit_detail_view(request, pk):
         'nb_passees_non_payees': sum(
             1 for e in echeances if not e.payee and e.date_echeance <= aujourd_hui
         ),
+        'recalages': recalages,
+        'dates_recalage': set(ecarts),
+        'interets_reels': interets_reels,
+        'mensualite_hors_assurance': mensualite_ha,
+        'origine_mensualite': origine_mensualite,
     })
+
+
+# ─── Recalages et interets reels d'un credit ───────────────────────────────
+
+def _recalculer_echeancier(request, credit):
+    """Recalcule l'echeancier en base (echeances payees conservees). Une
+    impossibilite devient une ValidationError : rien n'est enregistre."""
+    try:
+        nb = CreditGenerator(credit).creer_echeances_en_base()
+    except ErreurEcheancier as erreur:
+        raise ValidationError(str(erreur))
+    messages.success(request, f"Échéancier recalculé ({nb} échéances).")
+
+
+def _derniere_echeance_passee(credit):
+    return (credit.echeances.filter(date_echeance__lte=timezone.localdate())
+            .order_by('-date_echeance').values_list('date_echeance', flat=True).first())
+
+
+@login_required
+def recalage_create_view(request, credit_pk):
+    """Recaler un credit sur les chiffres reels de la banque (modal HTMX)."""
+    credit = get_object_or_404(CreditImmobilier, pk=credit_pk)
+    return _formulaire_modal(
+        request, RecalageCreditForm, f'Recaler le crédit {credit.nom_banque} sur les chiffres de la banque',
+        f'/app/credits/{credit_pk}/recalages/creer/',
+        parent=('credit', credit), initial={'date': _derniere_echeance_passee(credit)},
+        apres=lambda recalage: _recalculer_echeancier(request, recalage.credit),
+    )
+
+
+@login_required
+def recalage_edit_view(request, pk):
+    """Modifier un recalage (modal HTMX) : l'echeancier est recalcule."""
+    recalage = get_object_or_404(RecalageCredit.objects.select_related('credit'), pk=pk)
+    return _formulaire_modal(
+        request, RecalageCreditForm, f'Modifier le recalage du {recalage.date:%d/%m/%Y}',
+        f'/app/recalages/{pk}/modifier/', instance=recalage, parent=('credit', recalage.credit),
+        apres=lambda r: _recalculer_echeancier(request, r.credit),
+    )
+
+
+@login_required
+def recalage_delete_view(request, pk):
+    """Supprimer un recalage (modal HTMX) : l'echeancier est recalcule sans lui."""
+    recalage = get_object_or_404(RecalageCredit.objects.select_related('credit'), pk=pk)
+    return _suppression_modal(
+        request, recalage, f'/app/recalages/{pk}/supprimer/',
+        avertissement="L'échéancier sera recalculé sans ce recalage (les échéances payées restent cochées).",
+        verification=CreditGenerator.suppression_recalage_impossible,
+        apres_suppression=lambda r: _recalculer_echeancier(request, r.credit),
+    )
+
+
+@login_required
+def interets_reels_create_view(request, credit_pk):
+    """Saisir les interets d'une annee d'apres l'attestation fiscale (modal HTMX)."""
+    credit = get_object_or_404(CreditImmobilier, pk=credit_pk)
+    return _formulaire_modal(
+        request, InteretsReelsCreditForm, f"Intérêts réels d'une année - {credit.nom_banque}",
+        f'/app/credits/{credit_pk}/interets-reels/creer/',
+        parent=('credit', credit), initial={'annee': timezone.localdate().year - 1},
+    )
+
+
+@login_required
+def interets_reels_edit_view(request, pk):
+    """Modifier les interets reels d'une annee (modal HTMX)."""
+    reel = get_object_or_404(InteretsReelsCredit.objects.select_related('credit'), pk=pk)
+    return _formulaire_modal(
+        request, InteretsReelsCreditForm, f"Intérêts réels {reel.annee} - {reel.credit.nom_banque}",
+        f'/app/interets-reels/{pk}/modifier/', instance=reel, parent=('credit', reel.credit),
+    )
+
+
+@login_required
+def interets_reels_delete_view(request, pk):
+    """Supprimer les interets reels d'une annee : le bilan fiscal reprend le calcul."""
+    reel = get_object_or_404(InteretsReelsCredit.objects.select_related('credit'), pk=pk)
+    return _suppression_modal(
+        request, reel, f'/app/interets-reels/{pk}/supprimer/',
+        avertissement=f"Le bilan fiscal {reel.annee} reprendra les intérêts calculés par l'échéancier.",
+    )
 
 
 @login_required

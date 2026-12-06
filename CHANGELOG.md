@@ -1,5 +1,24 @@
 # Changelog - Gestion Locative
 
+## [2026-12-06] - Crédits recalés sur les chiffres de la banque
+
+- **Recalage de crédit** (page du crédit, bouton « Ajouter un recalage ») : à une
+  échéance, le capital restant dû est remplacé par celui de la banque (et la
+  mensualité, si elle est indiquée). Les échéances suivantes sont recalculées
+  (intérêts = restant dû × taux / 12 arrondi au centime, capital = mensualité −
+  intérêts) jusqu'à un restant dû nul, dernière échéance ajustée. Plusieurs
+  recalages par crédit ; écart banque − calcul affiché ; échéances payées
+  conservées ; suppression refusée si l'échéancier ne tient plus sans lui.
+- **Mensualité hors assurance imposée** (facultative) sur le crédit : utilisée
+  dès la 1re échéance à la place de la mensualité calculée.
+- **Intérêts réels d'une année** (attestation fiscale de la banque) : ils
+  remplacent les intérêts calculés de ce crédit dans le bilan fiscal et le
+  récapitulatif 2044 (marqués « attestation »).
+- Un crédit sans recalage ni mensualité imposée garde exactement le même
+  échéancier qu'avant. Connecteur Claude : types `recalage_credit` et
+  `interets_reels_credit`, champ `mensualite_imposee`, intérêts et capital de
+  chaque échéance. Migration 0031 (ajouts seulement).
+
 ## [2026-12-03] - Sauvegarde allégée
 
 - La sauvegarde de chaque nuit ne recopie plus les justificatifs déjà rangés, **à
