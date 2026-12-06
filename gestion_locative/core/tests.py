@@ -23,7 +23,7 @@ from core.models import (
     Proprietaire, Immeuble, Local, Bail, BailTarification, Occupant,
     CleRepartition, QuotePart, Depense, Consommation, Regularisation,
     CreditImmobilier, ChargeFiscale, VacanceLocative, EstimationValeur, Amortissement,
-    DocumentGenere, ReleveCopropriete,
+    DocumentGenere, ReleveCopropriete, RecalageCredit,
 )
 from core.calculators import BailCalculator
 from core.exceptions import InvalidPeriodError, TarificationNotFoundError
@@ -4211,3 +4211,365 @@ class JustificatifsDansLesArchivesTests(FacturesFixture):
                          .read_bytes(), b"%PDF-1.4 plombier")
         self.assertIn("Rien à copier.", lancer("--apply"))
         self.assertEqual((self.dossier / "edf.pdf").read_bytes(), b"%PDF-1.4 existant")
+
+
+# --------------------------------------------------------------------------- recalage de crédit
+
+class RecalageCreditTests(ConnecteFixture):
+    """Recalage d'un crédit sur les chiffres réels de la banque, mensualité imposée,
+    intérêts réels de l'année (attestation fiscale). Calculs faits à la main en
+    commentaire ; contrôle indépendant : tests_controle.RecalageCreditControleTests."""
+
+    def creer_credit(self, **champs):
+        valeurs = dict(immeuble=self.immeuble, nom_banque="Banque A", type_credit='AMORTISSABLE')
+        valeurs.update(champs)
+        credit = CreditImmobilier.objects.create(**valeurs)
+        CreditGenerator(credit).creer_echeances_en_base()
+        return credit
+
+    def credit_1(self):
+        return self.creer_credit(capital_emprunte=Decimal("174200"), taux_interet=Decimal("1.65"), duree_mois=216,
+                                 date_debut=date(2016, 5, 10), assurance_mensuelle=Decimal("31.94"))
+
+    def credit_2(self):
+        return self.creer_credit(capital_emprunte=Decimal("131043"), taux_interet=Decimal("2.20"), duree_mois=216,
+                                 date_debut=date(2014, 11, 5), mensualite_imposee=Decimal("735.26"))
+
+    def credit_court(self, **champs):
+        # 12 000 € à 1,20 % sur 12 mois, 1re échéance le 01/02/2025 : intérêts = restant dû x 0,001
+        return self.creer_credit(capital_emprunte=Decimal("12000"), taux_interet=Decimal("1.20"), duree_mois=12,
+                                 date_debut=date(2025, 1, 1), **champs)
+
+    def echeance(self, credit, jour):
+        return credit.echeances.get(date_echeance=jour)
+
+    def ajouter_recalage(self, credit, jour, reel, mensualite='', source="Site de la banque"):
+        return self.client.post(f'/app/credits/{credit.pk}/recalages/creer/', {
+            'date': jour, 'capital_restant_du_reel': reel, 'mensualite_hors_assurance': mensualite,
+            'source': source})
+
+    # ----------------------------------------------------------- sans recalage : rien ne change
+
+    def test_sans_recalage_rien_ne_change(self):
+        """Mensualité = 174 200 x t / (1 - (1 + t)^-216), t = 1,65 % / 12 = 0,001375 -> 932,71 €.
+        Intérêts d'une échéance = restant dû précédent x 1,65 / 1200, arrondi au centime ;
+        capital = 932,71 - intérêts. Restant dû au 10/12/2024 (échéance n° 103) : 97 555,20 €.
+          10/01/2025 : 97 555,20 x 0,001375 = 134,14 ; capital 798,57 -> 96 756,63
+          10/02/2025 : 96 756,63 x 0,001375 = 133,04 ; capital 799,67 -> 95 956,96
+          ... (même règle chaque mois) : 131,94 ; 130,84 ; 129,74 ; 128,63 ; 127,53 ; 126,42 ;
+          125,31 ; 124,20 ; 123,09 ; 121,98
+          Total 2025 = 134,14 + 133,04 + 131,94 + 130,84 + 129,74 + 128,63 + 127,53 + 126,42
+                     + 125,31 + 124,20 + 123,09 + 121,98 = 1 536,86 €
+          10/11/2026 : restant 79 730,66 x 0,001375 = 109,63 ; capital 932,71 - 109,63 = 823,08
+                       -> 79 730,66 - 823,08 = 78 907,58 €
+        """
+        credit = self.credit_1()
+        self.assertEqual(credit.mensualite_calculee, Decimal("932.71"))
+        self.assertEqual(credit.mensualite_hors_assurance, Decimal("932.71"))
+        self.assertEqual(credit.echeances.count(), 216)
+        self.assertEqual(credit.date_fin, date(2034, 5, 10))
+        self.assertEqual(RentabiliteCalculator.get_interets_annuels(self.immeuble, 2025), Decimal("1536.86"))
+        self.assertEqual(self.echeance(credit, date(2026, 11, 10)).capital_restant_du, Decimal("78907.58"))
+        janvier = self.echeance(credit, date(2025, 1, 10))
+        self.assertEqual((janvier.interets, janvier.capital_rembourse), (Decimal("134.14"), Decimal("798.57")))
+        bilan = FiscaliteCalculator.generer_bilan_fiscal(self.immeuble, 2025)
+        self.assertEqual(bilan['charges']['interets_emprunts'], Decimal("1536.86"))
+        self.assertEqual(bilan['charges']['source_interets'], 'echeancier')
+
+    # ----------------------------------------------------------- recalages
+
+    def test_recalage_avec_mensualite(self):
+        """Recalage au 10/11/2026 : restant dû réel 78 889,17 €, mensualité 932,71 €.
+        Ligne du 10/11/2026 : calcul normal (restant calculé 78 907,58), remplacé par 78 889,17 :
+          écart = 78 889,17 - 78 907,58 = -18,41 €.
+        10/12/2026 : intérêts = 78 889,17 x 1,65 / 1200 = 108,4726 -> 108,47 €
+                     capital  = 932,71 - 108,47 = 824,24 €
+                     restant  = 78 889,17 - 824,24 = 78 064,93 €
+        """
+        credit = self.credit_1()
+        credit.echeances.filter(numero_echeance__lte=5).update(payee=True, date_paiement=date(2016, 10, 10))
+        r = self.ajouter_recalage(credit, '2026-11-10', '78889.17', '932.71')
+        self.assertEqual(r.status_code, 204, r.content)
+
+        self.assertEqual(self.echeance(credit, date(2026, 11, 10)).capital_restant_du, Decimal("78889.17"))
+        decembre = self.echeance(credit, date(2026, 12, 10))
+        self.assertEqual(decembre.interets, Decimal("108.47"))
+        self.assertEqual(decembre.capital_rembourse, Decimal("824.24"))
+        self.assertEqual(decembre.capital_restant_du, Decimal("78064.93"))
+        # Les échéances payées restent cochées, la fin du crédit vient de l'échéancier
+        self.assertEqual(credit.echeances.filter(payee=True).count(), 5)
+        derniere = credit.echeances.order_by('-numero_echeance').first()
+        self.assertEqual(derniere.capital_restant_du, Decimal("0.00"))
+        self.assertEqual(credit.date_fin, derniere.date_echeance)
+        self.assertEqual(credit.mensualite_et_origine(date(2026, 12, 1)), (Decimal("932.71"), "recalage du 10/11/2026"))
+        # Avant le recalage : l'échéancier d'origine est inchangé
+        self.assertEqual(self.echeance(credit, date(2025, 1, 10)).interets, Decimal("134.14"))
+        self.assertEqual(RentabiliteCalculator.get_interets_annuels(self.immeuble, 2025), Decimal("1536.86"))
+        # Page du crédit : recalage, écart, ligne marquée
+        page = self.client.get(f'/app/credits/{credit.pk}/')
+        self.assertContains(page, "78\u00a0889,17 €")
+        self.assertContains(page, "-18,41 €")
+        self.assertContains(page, ">recalage</span>")
+
+    def test_recalage_avec_mensualite_imposee(self):
+        """Mensualité imposée 735,26 € ; recalage au 05/12/2026 : restant dû réel 49 103,30 € (sans
+        mensualité : la mensualité imposée continue).
+        05/01/2027 : intérêts = 49 103,30 x 2,20 / 1200 = 90,0227 -> 90,02 €
+                     capital  = 735,26 - 90,02 = 645,24 €
+                     restant  = 49 103,30 - 645,24 = 48 458,06 €
+        Restant dû calculé au 05/12/2026 : 48 906,59 -> écart = 49 103,30 - 48 906,59 = +196,71 €.
+        Le restant dû étant plus élevé que prévu, le crédit finit un mois après la date du contrat.
+        """
+        credit = self.credit_2()
+        self.assertEqual(self.echeance(credit, date(2026, 12, 5)).capital_restant_du, Decimal("48906.59"))
+        self.assertEqual(self.ajouter_recalage(credit, '2026-12-05', '49103.30').status_code, 204)
+
+        janvier = self.echeance(credit, date(2027, 1, 5))
+        self.assertEqual(janvier.interets, Decimal("90.02"))
+        self.assertEqual(janvier.capital_rembourse, Decimal("645.24"))
+        self.assertEqual(janvier.capital_restant_du, Decimal("48458.06"))
+        recalage = credit.recalages.get()
+        ligne = next(e for e in CreditGenerator(credit).generer_echeancier() if e['date_echeance'] == recalage.date)
+        self.assertEqual(ligne['recalage']['ecart'], Decimal("196.71"))
+        self.assertEqual(credit.date_fin_prevue, date(2032, 11, 5))
+        self.assertEqual(credit.date_fin, date(2032, 12, 5))
+        self.assertEqual(credit.mensualite_et_origine(date(2027, 1, 1)),
+                         (Decimal("735.26"), "imposée (chiffre de la banque)"))
+
+    def test_mensualite_imposee_des_la_premiere_echeance(self):
+        """Mensualité calculée 1 006,51 € ; imposée 1 000,50 € :
+        01/02/2025 : intérêts = 12 000 x 0,001 = 12,00 ; capital = 1 000,50 - 12,00 = 988,50 -> 11 011,50.
+        Sans recalage, la 12e échéance (01/01/2026) solde le capital (1 071,96 €)."""
+        credit = self.credit_court(mensualite_imposee=Decimal("1000.50"))
+        self.assertEqual(credit.mensualite_calculee, Decimal("1006.51"))
+        premiere = credit.echeances.get(numero_echeance=1)
+        self.assertEqual((premiere.interets, premiere.capital_rembourse, premiere.capital_restant_du),
+                         (Decimal("12.00"), Decimal("988.50"), Decimal("11011.50")))
+        derniere = credit.echeances.get(numero_echeance=12)
+        self.assertEqual((derniere.capital_rembourse, derniere.capital_restant_du), (Decimal("1071.96"), Decimal("0")))
+        self.assertEqual(credit.echeances.count(), 12)
+        self.assertEqual(credit.mensualite, Decimal("1000.50"))
+        # Interdite sur un crédit in fine, et doit être positive
+        # (1er mois : 12 000 x 0,001 = 12,00 € d'intérêts : 12 € ne rembourserait rien)
+        for type_credit, montant in (('IN_FINE', Decimal("100")), ('AMORTISSABLE', Decimal("0")),
+                                     ('AMORTISSABLE', Decimal("12"))):
+            credit.type_credit, credit.mensualite_imposee = type_credit, montant
+            with self.assertRaises(ValidationError):
+                credit.full_clean()
+
+    def test_plusieurs_recalages_et_fin_anticipee(self):
+        """Crédit de 12 000 € à 1,20 % (intérêts = restant dû x 0,001), 1re échéance 01/02/2025.
+        Recalage 1 au 01/03/2025 : restant 9 500 €, mensualité 2 000 €.
+        Recalage 2 au 01/05/2025 : restant 6 000 €, sans mensualité (2 000 € continue).
+          01/04 : intérêts 9,50 ; capital 1 990,50 -> 7 509,50
+          01/05 : intérêts 7,5095 -> 7,51 ; capital 1 992,49 -> 5 517,01 calculé, remplacé par 6 000
+                  (écart +482,99)
+          01/06 : intérêts 6,00 ; capital 1 994,00 -> 4 006,00
+          01/07 : intérêts 4,006 -> 4,01 ; capital 1 995,99 -> 2 010,01
+          01/08 : intérêts 2,01001 -> 2,01 ; capital 1 997,99 -> 12,02
+          01/09 : intérêts 0,01202 -> 0,01 ; capital 12,02 (dernière échéance ajustée) -> 0
+        Fin le 01/09/2025 au lieu du 01/01/2026.
+        Sans le recalage 2 : ... 01/07 -> 1 526,05 ; 01/08 : intérêts 1,53, capital 1 526,05 -> 0.
+        """
+        credit = self.credit_court()
+        self.assertEqual(self.ajouter_recalage(credit, '2025-03-01', '9500', '2000').status_code, 204)
+        self.assertEqual(self.ajouter_recalage(credit, '2025-05-01', '6000').status_code, 204)
+        lignes = [(e.date_echeance, e.interets, e.capital_rembourse, e.capital_restant_du)
+                  for e in credit.echeances.filter(date_echeance__gte=date(2025, 4, 1)).order_by('numero_echeance')]
+        self.assertEqual(lignes, [
+            (date(2025, 4, 1), Decimal("9.50"), Decimal("1990.50"), Decimal("7509.50")),
+            (date(2025, 5, 1), Decimal("7.51"), Decimal("1992.49"), Decimal("6000.00")),
+            (date(2025, 6, 1), Decimal("6.00"), Decimal("1994.00"), Decimal("4006.00")),
+            (date(2025, 7, 1), Decimal("4.01"), Decimal("1995.99"), Decimal("2010.01")),
+            (date(2025, 8, 1), Decimal("2.01"), Decimal("1997.99"), Decimal("12.02")),
+            (date(2025, 9, 1), Decimal("0.01"), Decimal("12.02"), Decimal("0.00")),
+        ])
+        self.assertEqual(credit.date_fin, date(2025, 9, 1))
+        self.assertEqual(credit.mensualite_en_vigueur(date(2025, 6, 15)), Decimal("2000"))
+        self.assertEqual(credit.mensualite_en_vigueur(date(2025, 2, 15)), Decimal("1006.51"))
+        page = self.client.get(f'/app/credits/{credit.pk}/')
+        self.assertContains(page, "482,99 €")
+        self.assertContains(page, "fin prévue au contrat : 01/01/2026")
+
+        # Suppression du recalage 2 : échéancier recalculé sans lui
+        second = credit.recalages.get(date=date(2025, 5, 1))
+        r = self.client.post(f'/app/recalages/{second.pk}/supprimer/')
+        self.assertEqual(r.status_code, 204)
+        self.assertFalse(RecalageCredit.objects.filter(pk=second.pk).exists())
+        derniere = credit.echeances.order_by('-numero_echeance').first()
+        self.assertEqual((derniere.date_echeance, derniere.interets, derniere.capital_rembourse),
+                         (date(2025, 8, 1), Decimal("1.53"), Decimal("1526.05")))
+
+        # Modification du recalage 1 (restant dû) : recalcul
+        premier = credit.recalages.get()
+        r = self.client.post(f'/app/recalages/{premier.pk}/modifier/', {
+            'date': '2025-03-01', 'capital_restant_du_reel': '9000', 'mensualite_hors_assurance': '2000',
+            'source': ''})
+        self.assertEqual(r.status_code, 204, r.content)
+        # 01/04 : intérêts 9 000 x 0,001 = 9,00 ; capital 1 991,00 -> 7 009,00
+        self.assertEqual(self.echeance(credit, date(2025, 4, 1)).capital_restant_du, Decimal("7009.00"))
+
+    def test_recalages_refuses(self):
+        credit = self.credit_court()
+        credit.echeances.filter(numero_echeance=1).update(payee=True)
+        avant = list(credit.echeances.values_list('pk', flat=True))
+        cas = (
+            # 15/03/2025 : entre le 01/03 (14 jours) et le 01/04 (17 jours)
+            (('2025-03-15', '9500'), "n'est pas une date d'échéance du crédit (échéance la plus proche : 01/03/2025)"),
+            (('2026-03-01', '100'), "tombe après la dernière échéance du crédit (01/01/2026)"),
+            # 9 500 x 0,001 = 9,50 € d'intérêts > 5 € de mensualité
+            (('2025-03-01', '9500', '5'), "ne couvre pas les intérêts"),
+            (('2025-03-01', '12000.01'), "Plus que le capital emprunté"),
+            (('2025-03-01', '-1'), "ne peut pas être négatif"),
+        )
+        from django.utils.html import escape
+        for arguments, message in cas:
+            r = self.ajouter_recalage(credit, *arguments)
+            self.assertEqual(r.status_code, 200, arguments)
+            self.assertContains(r, escape(message))
+        self.assertFalse(credit.recalages.exists())
+        self.assertEqual(list(credit.echeances.values_list('pk', flat=True)), avant)  # rien recalculé
+        # Deux recalages à la même date
+        self.assertEqual(self.ajouter_recalage(credit, '2025-03-01', '9500').status_code, 204)
+        self.assertContains(self.ajouter_recalage(credit, '2025-03-01', '9400'), "même date")
+        # Crédit in fine : pas de recalage
+        in_fine = self.creer_credit(capital_emprunte=Decimal("50000"), taux_interet=Decimal("2"), duree_mois=60,
+                                    date_debut=date(2024, 1, 1), type_credit='IN_FINE')
+        self.assertContains(self.ajouter_recalage(in_fine, '2024-03-01', '50000'), "crédits amortissables")
+        self.assertNotContains(self.client.get(f'/app/credits/{in_fine.pk}/'), "Ajouter un recalage")
+
+    def test_suppression_impossible_et_conditions_du_credit(self):
+        """Recalage A au 01/03/2025 (mensualité 100 €, le crédit s'allonge), recalage B au 01/06/2026,
+        après la fin prévue (01/01/2026) : sans A, B tomberait après la fin -> A ne se supprime pas."""
+        credit = self.credit_court()
+        self.assertEqual(self.ajouter_recalage(credit, '2025-03-01', '9500', '100').status_code, 204)
+        self.assertEqual(self.ajouter_recalage(credit, '2026-06-01', '8000').status_code, 204)
+        premier = credit.recalages.get(date=date(2025, 3, 1))
+        self.assertContains(self.client.get(f'/app/recalages/{premier.pk}/supprimer/'), "Impossible de supprimer")
+        self.client.post(f'/app/recalages/{premier.pk}/supprimer/')
+        self.assertTrue(RecalageCredit.objects.filter(pk=premier.pk).exists())
+
+        # Modifier la date de début du crédit : les recalages ne tombent plus sur des échéances -> refusé
+        donnees = {'immeuble': self.immeuble.pk, 'nom_banque': 'Banque A', 'numero_pret': '',
+                   'capital_emprunte': '12000', 'taux_interet': '1.20', 'duree_mois': '12',
+                   'date_debut': '2025-01-15', 'type_credit': 'AMORTISSABLE', 'assurance_mensuelle': '0',
+                   'mensualite_imposee': ''}
+        r = self.client.post(f'/app/credits/{credit.pk}/modifier/', donnees)
+        self.assertContains(r, "les recalages du crédit ne tiennent plus")
+        credit.refresh_from_db()
+        self.assertEqual(credit.date_debut, date(2025, 1, 1))
+        # Une modification compatible (assurance) passe et recalcule
+        donnees.update(date_debut='2025-01-01', assurance_mensuelle='10')
+        self.assertEqual(self.client.post(f'/app/credits/{credit.pk}/modifier/', donnees).status_code, 204)
+        self.assertEqual(self.echeance(credit, date(2026, 6, 1)).capital_restant_du, Decimal("8000.00"))
+        self.assertEqual(self.echeance(credit, date(2026, 6, 1)).assurance, Decimal("10.00"))
+
+    # ----------------------------------------------------------- intérêts réels de l'année
+
+    def test_interets_reels_dans_le_bilan_fiscal(self):
+        """Intérêts calculés 2025 : 1 536,86 € ; attestation de la banque : 1 540,12 €.
+        Bilan 2025 : intérêts = 1 540,12 € ; assurance inchangée = 12 x 31,94 = 383,28 €.
+        Les autres années gardent le calcul."""
+        credit = self.credit_1()
+        r = self.client.post(f'/app/credits/{credit.pk}/interets-reels/creer/', {
+            'annee': '2025', 'montant': '1540.12', 'source': 'Attestation fiscale'})
+        self.assertEqual(r.status_code, 204, r.content)
+
+        bilan = FiscaliteCalculator.generer_bilan_fiscal(self.immeuble, 2025)
+        self.assertEqual(bilan['charges']['interets_emprunts'], Decimal("1540.12"))
+        self.assertEqual(bilan['charges']['source_interets'], 'attestation')
+        self.assertEqual(bilan['charges']['assurance_emprunt'], Decimal("383.28"))
+        self.assertEqual(RentabiliteCalculator.get_interets_annuels(self.immeuble, 2025), Decimal("1540.12"))
+        bilan_2024 = FiscaliteCalculator.generer_bilan_fiscal(self.immeuble, 2024)
+        self.assertEqual(bilan_2024['charges']['source_interets'], 'echeancier')
+
+        page = self.client.get(f'/app/immeubles/{self.immeuble.pk}/fiscal/?annee=2025')
+        self.assertContains(page, "1\u00a0540,12 €")
+        self.assertContains(page, "attestation (calculé : 1\u00a0536,86 €)")
+        self.assertContains(page, "1\u00a0923,40 €")  # total intérêts + assurance : 1 540,12 + 383,28
+        page_credit = self.client.get(f'/app/credits/{credit.pk}/')
+        self.assertContains(page_credit, "3,26 €")  # écart 1 540,12 - 1 536,86
+
+        # Une seule fiche par année ; suppression : retour au calcul
+        r = self.client.post(f'/app/credits/{credit.pk}/interets-reels/creer/', {'annee': '2025', 'montant': '1'})
+        self.assertEqual(r.status_code, 200)
+        reel = credit.interets_reels.get()
+        self.assertEqual(self.client.post(f'/app/interets-reels/{reel.pk}/supprimer/').status_code, 204)
+        bilan = FiscaliteCalculator.generer_bilan_fiscal(self.immeuble, 2025)
+        self.assertEqual(bilan['charges']['interets_emprunts'], Decimal("1536.86"))
+
+
+class RecalageCreditMcpTests(McpFixture):
+    """Le connecteur Claude connaît recalage_credit, interets_reels_credit et la mensualité imposée."""
+
+    def setUp(self):
+        super().setUp()
+        self.jeton = self.connecter()["access_token"]
+        self.credit = CreditImmobilier.objects.create(
+            immeuble=self.immeuble, nom_banque="Banque A", capital_emprunte=Decimal("174200"),
+            taux_interet=Decimal("1.65"), duree_mois=216, date_debut=date(2016, 5, 10),
+            assurance_mensuelle=Decimal("31.94"))
+        CreditGenerator(self.credit).creer_echeances_en_base()
+
+    def test_decrire_et_mensualite_imposee(self):
+        erreur, types = self.outil(self.jeton, "decrire_donnees")
+        self.assertFalse(erreur, types)
+        self.assertTrue({"recalage_credit", "interets_reels_credit"} <= {t["type"] for t in types["types"]})
+        erreur, credit = self.outil(self.jeton, "decrire_donnees", type="credit")
+        self.assertIn("mensualite_imposee", {c["nom"] for c in credit["champs"]})
+
+        erreur, resultat = self.outil(self.jeton, "enregistrer_objet", type="credit", id=self.credit.pk,
+                                      valeurs={"mensualite_imposee": 940})
+        self.assertFalse(erreur, resultat)
+        self.assertIn("Échéancier recalculé", resultat["remarque"])
+        self.assertEqual(resultat["fiche"]["mensualite_en_vigueur_hors_assurance"], "940.00")
+        self.assertEqual(resultat["fiche"]["mensualite_calculee"], "932.71")
+        # 1re échéance : intérêts 174 200 x 0,001375 = 239,525 -> 239,53 ; capital 940 - 239,53 = 700,47
+        premiere = self.credit.echeances.get(numero_echeance=1)
+        self.assertEqual(premiere.capital_rembourse, Decimal("700.47"))
+
+    def test_recalage_echeances_et_suppression(self):
+        erreur, resultat = self.outil(self.jeton, "enregistrer_objet", type="recalage_credit", valeurs={
+            "credit": self.credit.pk, "date": "2026-11-10", "capital_restant_du_reel": 78889.17,
+            "mensualite_hors_assurance": 932.71, "source": "Site de la banque"})
+        self.assertFalse(erreur, resultat)
+        self.assertIn("Échéancier du crédit recalculé", resultat["remarque"])
+        self.assertEqual(resultat["fiche"]["ecart"], "-18.41")
+        recalage_id = resultat["fiche"]["id"]
+
+        # Échéance du 10/12/2026 : intérêts et capital amorti (108,47 + 824,24), restant 78 064,93
+        erreur, liste = self.outil(self.jeton, "lister_objets", type="echeance_credit",
+                                   filtres={"credit": self.credit.pk, "date_echeance": "2026-12-10"})
+        self.assertFalse(erreur, liste)
+        echeance = liste["fiches"][0]
+        self.assertEqual((echeance["interets"], echeance["capital_rembourse"], echeance["capital_restant_du"]),
+                         ("108.47", "824.24", "78064.93"))
+
+        # Date qui n'est pas une échéance : refusé, rien n'est enregistré
+        erreur, message = self.outil(self.jeton, "enregistrer_objet", type="recalage_credit", valeurs={
+            "credit": self.credit.pk, "date": "2026-12-01", "capital_restant_du_reel": 78000})
+        self.assertTrue(erreur)
+        self.assertIn("échéance la plus proche : 10/12/2026", message)
+
+        # Suppression en deux temps, puis échéancier d'origine
+        erreur, apercu = self.outil(self.jeton, "supprimer_objet", type="recalage_credit", id=recalage_id)
+        self.assertFalse(apercu["supprime"])
+        erreur, fait = self.outil(self.jeton, "supprimer_objet", type="recalage_credit", id=recalage_id,
+                                  confirmer=True)
+        self.assertFalse(erreur, fait)
+        self.assertTrue(fait["supprime"])
+        self.assertIn("recalculé", fait["remarque"])
+        # Sans recalage, 10/12/2026 : intérêts = 78 907,58 x 0,001375 = 108,4979 -> 108,50 ;
+        # capital = 932,71 - 108,50 = 824,21 ; restant = 78 907,58 - 824,21 = 78 083,37
+        decembre = self.credit.echeances.get(date_echeance=date(2026, 12, 10))
+        self.assertEqual((decembre.interets, decembre.capital_restant_du), (Decimal("108.50"), Decimal("78083.37")))
+        self.assertFalse(RecalageCredit.objects.exists())
+
+    def test_interets_reels(self):
+        erreur, resultat = self.outil(self.jeton, "enregistrer_objet", type="interets_reels_credit", valeurs={
+            "credit": self.credit.pk, "annee": 2025, "montant": 1540.12, "source": "Attestation fiscale"})
+        self.assertFalse(erreur, resultat)
+        erreur, finances = self.outil(self.jeton, "lire_finances", immeuble_id=self.immeuble.pk, annee=2025)
+        self.assertFalse(erreur, finances)
+        self.assertEqual(finances["bilan_fiscal"]["interets_emprunts"], "1540.12")
+        self.assertEqual(finances["bilan_fiscal"]["source_interets"], "attestation")

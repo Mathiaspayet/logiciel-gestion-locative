@@ -94,7 +94,8 @@ Les quatre derniers outils donnent accès à **presque toutes les fiches** :
 propriétaires, immeubles, locaux, baux, tarifications, occupants, clés de
 répartition et quote-parts, dépenses, consommations, ajustements,
 régularisations, crédits (l'échéancier est recalculé quand les conditions
-changent) et leurs échéances, estimations, charges fiscales, amortissements,
+changent) et leurs échéances, recalages de crédit, intérêts réels d'une année,
+estimations, charges fiscales, amortissements,
 vacances, relevés de copropriété. Ils passent par les **mêmes formulaires que l'application** : mêmes
 champs, mêmes contrôles (dates, pas de chevauchement de loyers, clé du bon
 immeuble…). Le « parent » d'une fiche (l'immeuble d'un local, le bail d'une
@@ -112,6 +113,32 @@ envoyées par e-mail : on peut l'y ouvrir, la **regénérer** avec les données 
 moment (après une correction) ou la supprimer. Le même document refait remplace
 l'ancienne copie. Pour un simple calcul de vérification, Claude passe
 `conserver=false`.
+
+## Crédits recalés sur les chiffres de la banque
+
+L'échéancier d'un crédit est calculé d'après le contrat. Pour le caler sur la
+banque (page du crédit, ou Claude avec les types ci-dessous) :
+
+- **Mensualité imposée** (`mensualite_imposee` sur le crédit, facultatif) : la
+  mensualité hors assurance exacte de la banque, utilisée dès la 1re échéance à
+  la place de la mensualité calculée (souvent à quelques centimes près).
+- **Recalage** (`recalage_credit`, plusieurs par crédit amortissable) : à la
+  date **exacte** d'une échéance, le capital restant dû est remplacé par celui de
+  la banque, et la mensualité aussi si elle est donnée. Ensuite : intérêts =
+  restant dû × taux / 12 arrondi au centime, capital = mensualité − intérêts,
+  jusqu'à un restant dû nul (dernière échéance ajustée, avant ou après la date
+  prévue). Avant le premier recalage, rien ne change. L'échéancier est recalculé
+  à chaque ajout, modification ou suppression ; les échéances cochées « payée »
+  le restent. La page du crédit montre l'**écart** (banque − calcul) de chaque
+  recalage ; Claude le lit dans la fiche (`ecart`). Une date qui n'est pas une
+  échéance est refusée (le message donne l'échéance la plus proche).
+- **Intérêts réels d'une année** (`interets_reels_credit`) : le montant de
+  l'attestation fiscale de la banque. Pour ce crédit et cette année, il remplace
+  les intérêts calculés dans le bilan fiscal et le récapitulatif 2044
+  (l'assurance reste celle de l'échéancier) ; le bilan le signale
+  (« attestation », `source_interets` dans `lire_finances`).
+- Les échéances (`echeance_credit`) donnent leurs `interets` et leur
+  `capital_rembourse` ; filtre possible par `date_echeance` ou `numero_echeance`.
 
 ## Eau au compteur réel
 

@@ -92,7 +92,8 @@
                 <p class="font-medium text-gray-900 mb-1">{{ c.banque }}</p>
                 <div class="text-sm text-gray-600 space-y-0.5">
                     <p>{{ c.nb_echeances }} echeances</p>
-                    <p>Interets : <span class="font-medium text-gray-900">{{ c.interets|euro }}</span></p>
+                    <p>Interets : <span class="font-medium text-gray-900">{{ c.interets|euro }}</span>
+                        {% if c.source == 'attestation' %}<span class="text-xs text-emerald-700">(attestation de la banque ; calculé : {{ c.interets_calcules|euro }})</span>{% endif %}</p>
                     <p>Assurance : <span class="font-medium text-gray-900">{{ c.assurance|euro }}</span></p>
                 </div>
             </div>
@@ -116,7 +117,8 @@
                     <tr class="hover:bg-gray-50">
                         <td class="py-2 px-3 text-sm font-medium text-gray-900">{{ c.banque }}</td>
                         <td class="py-2 px-3 text-sm text-right text-gray-600">{{ c.nb_echeances }}</td>
-                        <td class="py-2 px-3 text-sm text-right text-gray-900">{{ c.interets|euro }}</td>
+                        <td class="py-2 px-3 text-sm text-right text-gray-900">{{ c.interets|euro }}
+                            {% if c.source == 'attestation' %}<span class="block text-xs text-emerald-700" title="Montant saisi d'après l'attestation fiscale de la banque">attestation (calculé : {{ c.interets_calcules|euro }})</span>{% endif %}</td>
                         <td class="py-2 px-3 text-sm text-right text-gray-900">{{ c.assurance|euro }}</td>
                         <td class="py-2 px-3 text-sm text-right font-semibold text-gray-900">{{ c.total|euro }}</td>
                     </tr>
@@ -127,11 +129,15 @@
                         <td class="py-2 px-3 text-sm font-semibold text-gray-900" colspan="2">Total</td>
                         <td class="py-2 px-3 text-sm text-right font-semibold text-gray-900">{{ total_interets|euro }}</td>
                         <td class="py-2 px-3 text-sm text-right font-semibold text-gray-900">{{ total_assurance|euro }}</td>
-                        <td class="py-2 px-3 text-sm text-right font-bold text-red-600">{{ bilan.charges.interets_emprunts|euro }}</td>
+                        <td class="py-2 px-3 text-sm text-right font-bold text-red-600">{{ total_credits|euro }}</td>
                     </tr>
                 </tfoot>
             </table>
         </div>
+        {% if bilan.charges.source_interets == 'attestation' %}
+        <p class="mt-3 text-xs text-gray-500">Pour les crédits marqués « attestation », les intérêts de {{ annee }} sont ceux
+            de l'attestation fiscale de la banque (saisis sur la page du crédit) ; l'assurance reste celle de l'échéancier.</p>
+        {% endif %}
     </div>
 </div>
 {% endif %}

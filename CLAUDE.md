@@ -81,6 +81,12 @@ charges, crédits, fiscalité, documents PDF). Interface unique : `/app/`
   exacte puis division), provisions = montants des quittances, eau en fractions
   exactes (`core/eau.py`). Le serveur et les tests GitHub tournent en
   Python 3.11.
+- Crédits : l'échéancier vient de `CreditGenerator.generer_echeancier()` (seule
+  source ; mensualité imposée, recalages `RecalageCredit` validés par lui, erreur
+  `ErreurEcheancier`), enregistré par `creer_echeances_en_base()` (payées
+  conservées) après tout changement de crédit ou de recalage. Intérêts d'une
+  année : `RentabiliteCalculator.interets_du_credit()` (attestation
+  `InteretsReelsCredit` si saisie, sinon échéancier).
 - Copropriété (`core/copropriete.py`) : un relevé du syndic (`ReleveCopropriete`)
   tient à jour ses fiches (dépense locative, charge non récupérable, fonds de
   travaux) ; elles ne se modifient que par le relevé. Biens d'un propriétaire

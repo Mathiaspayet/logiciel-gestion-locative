@@ -695,6 +695,12 @@ class CreditImmobilier(models.Model):
     date_debut = models.DateField(verbose_name="Date de début du prêt")
     type_credit = models.CharField(max_length=20, choices=TYPE_CREDIT_CHOICES, default='AMORTISSABLE')
     assurance_mensuelle = models.DecimalField(max_digits=8, decimal_places=2, default=0, verbose_name="Assurance mensuelle (€)")
+    # Mensualité exacte de la banque, quand elle diffère de quelques centimes du calcul.
+    mensualite_imposee = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Mensualité hors assurance imposée (€)",
+        help_text="Facultatif : mensualité exacte de la banque (hors assurance), utilisée à la place de la "
+                  "mensualité calculée. Crédit amortissable seulement.")
 
     def __str__(self):
         return f"{self.nom_banque} - {self.capital_emprunte}€ ({self.immeuble.nom})"
@@ -708,11 +714,56 @@ class CreditImmobilier(models.Model):
             erreurs['capital_emprunte'] = "Le capital emprunté doit être strictement positif."
         if self.taux_interet is not None and self.taux_interet < 0:
             erreurs['taux_interet'] = "Le taux d'intérêt ne peut pas être négatif."
+        if self.mensualite_imposee is not None:
+            if self.mensualite_imposee <= 0:
+                erreurs['mensualite_imposee'] = "La mensualité imposée doit être strictement positive."
+            elif self.type_credit == 'IN_FINE':
+                erreurs['mensualite_imposee'] = "La mensualité imposée ne sert qu'aux crédits amortissables."
+            elif self.capital_emprunte and self.taux_interet is not None:
+                interets = (self.capital_emprunte * self.taux_interet / 1200).quantize(Decimal('0.01'), ROUND_HALF_UP)
+                if self.mensualite_imposee <= interets:
+                    erreurs['mensualite_imposee'] = (
+                        f"La mensualité imposée ne couvre pas les intérêts du premier mois ({interets} €).")
         if erreurs:
             raise ValidationError(erreurs)
+        # Les recalages déjà saisis doivent rester possibles avec les nouvelles conditions.
+        if self.pk and self.recalages.exists():
+            from .patrimoine_calculators import CreditGenerator, ErreurEcheancier
+            if self.type_credit != 'AMORTISSABLE':
+                raise ValidationError({'type_credit': "Ce crédit a des recalages : il doit rester amortissable "
+                                                      "(supprimer d'abord ses recalages)."})
+            try:
+                CreditGenerator(self).generer_echeancier()
+            except ErreurEcheancier as erreur:
+                raise ValidationError(f"Avec ces conditions, les recalages du crédit ne tiennent plus : {erreur}")
 
     @property
     def mensualite_hors_assurance(self):
+        """Mensualité hors assurance en vigueur aujourd'hui (voir mensualite_en_vigueur)."""
+        return self.mensualite_en_vigueur()
+
+    def mensualite_en_vigueur(self, a_date=None):
+        """Mensualité hors assurance appliquée à cette date (aujourd'hui par défaut) :
+        celle du dernier recalage qui en indique une, sinon la mensualité imposée,
+        sinon la mensualité calculée."""
+        return self.mensualite_et_origine(a_date)[0]
+
+    def mensualite_et_origine(self, a_date=None):
+        """(mensualité hors assurance en vigueur, d'où elle vient en toutes lettres)."""
+        if self.type_credit != 'AMORTISSABLE':
+            return self.mensualite_calculee, "calculée"
+        if self.pk:
+            recalage = (self.recalages.filter(date__lte=a_date or timezone.localdate(),
+                                              mensualite_hors_assurance__isnull=False)
+                        .order_by('-date').first())
+            if recalage:
+                return recalage.mensualite_hors_assurance, f"recalage du {recalage.date:%d/%m/%Y}"
+        if self.mensualite_imposee:
+            return self.mensualite_imposee, "imposée (chiffre de la banque)"
+        return self.mensualite_calculee, "calculée"
+
+    @property
+    def mensualite_calculee(self):
         """Calcule la mensualité hors assurance (formule prêt amortissable)."""
         capital = Decimal(str(self.capital_emprunte))
         taux = Decimal(str(self.taux_interet))
@@ -738,10 +789,20 @@ class CreditImmobilier(models.Model):
         return self.mensualite_hors_assurance + (self.assurance_mensuelle or Decimal('0'))
 
     @property
-    def date_fin(self):
-        """Date de fin du prêt."""
+    def date_fin_prevue(self):
+        """Date de fin d'après la durée du contrat."""
         from dateutil.relativedelta import relativedelta
         return self.date_debut + relativedelta(months=self.duree_mois)
+
+    @property
+    def date_fin(self):
+        """Date de la dernière échéance : celle de l'échéancier enregistré (un recalage
+        peut l'avancer ou la reculer), sinon la date prévue par le contrat."""
+        if self.pk:
+            derniere = self.echeances.order_by('-numero_echeance').values_list('date_echeance', flat=True).first()
+            if derniere:
+                return derniere
+        return self.date_fin_prevue
 
     def est_en_cours(self, target_date=None):
         """Le prêt est-il encore remboursé à cette date (aujourd'hui par défaut) ?
@@ -829,6 +890,87 @@ class EcheanceCredit(models.Model):
         verbose_name_plural = "Échéances de crédit"
         ordering = ['credit', 'numero_echeance']
         unique_together = ('credit', 'numero_echeance')
+
+
+class RecalageCredit(models.Model):
+    """Chiffres réels de la banque à une échéance : l'échéancier repart du capital
+    restant dû réel (et, s'il est indiqué, de la mensualité réelle). Voir
+    CreditGenerator.generer_echeancier()."""
+    credit = models.ForeignKey(CreditImmobilier, on_delete=models.CASCADE, related_name='recalages')
+    date = models.DateField(verbose_name="Date de l'échéance",
+                            help_text="Date exacte d'une échéance du crédit.")
+    capital_restant_du_reel = models.DecimalField(
+        max_digits=12, decimal_places=2, verbose_name="Capital restant dû réel (€)",
+        help_text="Capital restant dû affiché par la banque après cette échéance.")
+    mensualite_hors_assurance = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        verbose_name="Mensualité hors assurance réelle (€)",
+        help_text="Facultatif : mensualité de la banque à partir de cette échéance.")
+    source = models.CharField(max_length=200, blank=True, verbose_name="Source / commentaire",
+                              help_text="Ex. : site de la banque, consulté le 06/12/2026.")
+    cree_le = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"Recalage du {self.date:%d/%m/%Y} : {self.capital_restant_du_reel} €"
+
+    def clean(self):
+        erreurs = {}
+        if self.capital_restant_du_reel is not None and self.capital_restant_du_reel < 0:
+            erreurs['capital_restant_du_reel'] = "Le capital restant dû ne peut pas être négatif."
+        if self.mensualite_hors_assurance is not None and self.mensualite_hors_assurance <= 0:
+            erreurs['mensualite_hors_assurance'] = "La mensualité doit être strictement positive."
+        credit = self.credit if self.credit_id else None
+        if credit is not None and not erreurs:
+            if credit.type_credit != 'AMORTISSABLE':
+                erreurs['credit'] = "Le recalage ne s'applique qu'aux crédits amortissables."
+            elif self.capital_restant_du_reel is not None and self.capital_restant_du_reel > credit.capital_emprunte:
+                erreurs['capital_restant_du_reel'] = (
+                    f"Plus que le capital emprunté ({credit.capital_emprunte} €) : vérifier le montant.")
+        if erreurs:
+            raise ValidationError(erreurs)
+        if credit is not None and self.date and self.capital_restant_du_reel is not None:
+            from .patrimoine_calculators import CreditGenerator, ErreurEcheancier
+            autres = [r for r in credit.recalages.all() if r.pk != self.pk]
+            try:
+                CreditGenerator(credit).generer_echeancier(recalages=autres + [self])
+            except ErreurEcheancier as erreur:
+                raise ValidationError({'date': str(erreur)})
+
+    class Meta:
+        verbose_name = "Recalage de crédit"
+        verbose_name_plural = "Recalages de crédit"
+        ordering = ['credit', 'date']
+        unique_together = ('credit', 'date')
+
+
+class InteretsReelsCredit(models.Model):
+    """Intérêts d'une année donnés par l'attestation fiscale de la banque : ils
+    remplacent, pour ce crédit et cette année, les intérêts calculés dans le
+    bilan fiscal."""
+    credit = models.ForeignKey(CreditImmobilier, on_delete=models.CASCADE, related_name='interets_reels')
+    annee = models.PositiveIntegerField(verbose_name="Année")
+    montant = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Intérêts réels de l'année (€)",
+                                  help_text="Montant de l'attestation fiscale de la banque (hors assurance).")
+    source = models.CharField(max_length=200, blank=True, verbose_name="Source / commentaire",
+                              help_text="Ex. : attestation fiscale reçue le 15/01/2026.")
+
+    def __str__(self):
+        return f"Intérêts réels {self.annee} : {self.montant} €"
+
+    def clean(self):
+        erreurs = {}
+        if self.montant is not None and self.montant < 0:
+            erreurs['montant'] = "Les intérêts ne peuvent pas être négatifs."
+        if self.annee is not None and not 1990 <= self.annee <= 2100:
+            erreurs['annee'] = "Année invalide."
+        if erreurs:
+            raise ValidationError(erreurs)
+
+    class Meta:
+        verbose_name = "Intérêts réels d'une année"
+        verbose_name_plural = "Intérêts réels annuels"
+        ordering = ['credit', 'annee']
+        unique_together = ('credit', 'annee')
 
 
 class ChargeFiscale(models.Model):
